@@ -1,0 +1,247 @@
+import os
+import sys
+import time
+import select
+import fcntl
+import threading
+from smbus2 import SMBus, i2c_msg
+from evdev import UInput, ecodes as e, AbsInfo, list_devices, InputDevice
+import RPi.GPIO as GPIO
+from rpi_hardware_pwm import HardwarePWM
+
+# --- SINGLETON INSTANCE LOCK (Verhindert Doppelstart) ---
+LOCK_FILE = "/tmp/touch_driver.lock"
+lock_fd = open(LOCK_FILE, "w")
+try:
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except IOError:
+    print("FEHLER: touch_driver.py läuft bereits in einer anderen Instanz! Beende dieses Skript.")
+    sys.exit(0)
+
+# --- KONFIGURATION ---
+BASE_WIDTH, BASE_HEIGHT = 800, 480 
+SENSOR_MAX_X, SENSOR_MAX_Y = 1792.0, 1024.0 
+
+WAKE_PIN = 19
+RESET_PIN = 26
+BACKLIGHT_PIN = 18 
+
+DIM_TIMEOUT = 60.0      # Zeit in Sekunden bis zum Abdunkeln
+DIM_BRIGHTNESS = 0.32   # Gedimmte Helligkeit (32%)
+MAX_BRIGHTNESS = 0.76   # Volle Helligkeit (76%)
+
+system_state = {
+    "last_activity": time.time(),
+    "target_brightness": MAX_BRIGHTNESS
+}
+
+def log(msg):
+    print(msg)
+    sys.stdout.flush()
+
+def get_config_rotation():
+    paths = ["/boot/firmware/config.txt", "/boot/config.txt"]
+    for path in paths:
+        if os.path.exists(path):
+            try:
+                with open(path, "r") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line.startswith("#") and ("display_lcd_rotate" in line or "display_rotate" in line):
+                            return int(line.split("=")[1].strip())
+            except Exception as err:
+                log(f"Fehler {path}: {err}")
+    return 0
+
+# --- HARDWARE-PWM SETUP (FLACKERFREI) ---
+GPIO.setmode(GPIO.BCM)
+GPIO.setwarnings(False)
+GPIO.setup(WAKE_PIN, GPIO.OUT)
+GPIO.setup(RESET_PIN, GPIO.OUT)
+
+try:
+    pwm = HardwarePWM(pwm_channel=0, hz=1000, chip=0)
+    init_duty = (1.0 - MAX_BRIGHTNESS) * 100.0
+    pwm.start(init_duty)
+    log("Hardware-PWM erfolgreich gestartet.")
+except Exception as err:
+    log(f"Hardware-PWM Fehler: {err}")
+    pwm = None
+
+def set_backlight_brightness(brightness):
+    if pwm is None:
+        return
+    try:
+        brightness_clamped = max(0.0, min(1.0, brightness))
+        duty_cycle = (1.0 - brightness_clamped) * 100.0
+        pwm.change_duty_cycle(duty_cycle)
+    except Exception as err:
+        log(f"Backlight Dimming Error: {err}")
+
+def init_hardware_once():
+    GPIO.output(WAKE_PIN, GPIO.HIGH)
+    GPIO.output(RESET_PIN, GPIO.LOW)
+    time.sleep(0.1)
+    GPIO.output(RESET_PIN, GPIO.HIGH)
+    time.sleep(0.3)
+
+def get_touch_data(bus, mode):
+    # VERSUCH 1: Standard FT5x06 Register-Abfrage
+    try:
+        data = bus.read_i2c_block_data(0x38, 0x02, 5)
+        finger_count = data[0] & 0x0F
+        if 0 < finger_count <= 5:
+            rx = ((data[1] & 0x0F) << 8) | data[2]
+            ry = ((data[3] & 0x0F) << 8) | data[4]
+            return True, rx, ry, 2, "STANDARD"
+    except Exception:
+        pass
+
+    # VERSUCH 2: Polytouch F9-Kommando
+    try:
+        write_cmd = i2c_msg.write(0x38, [0xF9])
+        read_data = i2c_msg.read(0x38, 26)
+        bus.i2c_rdwr(write_cmd, read_data)
+        data = list(read_data)
+        if data[0] == 0xAA and data[1] == 0xAA and data[2] == 0x1A:
+            finger_count = data[3] & 0x0F
+            if 0 < finger_count <= 5:
+                event = (data[5] >> 6) & 0x03
+                rx = ((data[5] & 0x0F) << 8) | data[6]
+                ry = ((data[7] & 0x0F) << 8) | data[8]
+                return True, rx, ry, event, "POLYTOUCH"
+    except Exception:
+        pass
+
+    return False, 0, 0, 1, mode
+
+def usb_input_monitor():
+    global system_state
+    time.sleep(5)
+    while True:
+        try:
+            devices = [InputDevice(path) for path in list_devices() if "Universal-Touch-Pro" not in InputDevice(path).name]
+            if not devices:
+                time.sleep(2)
+                continue
+            r, w, x = select.select(devices, [], [], 2.0)
+            if r:
+                system_state["last_activity"] = time.time()
+                system_state["target_brightness"] = MAX_BRIGHTNESS
+        except Exception:
+            time.sleep(2)
+
+def main():
+    global system_state
+    rot = get_config_rotation()
+
+    init_hardware_once()
+
+    cap = {
+        e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_TOUCH],
+        e.EV_ABS: [(e.ABS_X, AbsInfo(0, 0, BASE_WIDTH, 0, 0, 0)), 
+                   (e.ABS_Y, AbsInfo(0, 0, BASE_HEIGHT, 0, 0, 0))]
+    }
+    ui = UInput(cap, name="Universal-Touch-Pro")
+    log("Virtual UInput Device geladen.")
+
+    set_backlight_brightness(MAX_BRIGHTNESS)
+    threading.Thread(target=usb_input_monitor, daemon=True).start()
+
+    current_brightness = MAX_BRIGHTNESS
+
+    bus = None
+    while bus is None:
+        try:
+            bus = SMBus(1)
+        except Exception:
+            time.sleep(0.1)
+
+    with bus:
+        display_mode = "STANDARD"
+        log("Starte Hauptschleife...")
+        
+        is_touching = False
+        touch_start_time = 0
+        right_click_fired = False
+        
+        INTERVAL = 1.0 / 60.0
+        smooth_x, smooth_y = None, None
+        ALPHA = 0.6 
+
+        while True:
+            start_time = time.time()
+            try:
+                touched, rx, ry, event, new_mode = get_touch_data(bus, display_mode)
+                
+                if touched:
+                    system_state["last_activity"] = time.time()
+                    system_state["target_brightness"] = MAX_BRIGHTNESS
+
+                    nx = rx / SENSOR_MAX_X
+                    ny = ry / SENSOR_MAX_Y
+
+                    if rot == 1:
+                        calc_x = ny * BASE_WIDTH
+                        calc_y = BASE_HEIGHT - (nx * BASE_HEIGHT)
+                    elif rot == 2:
+                        calc_x = BASE_WIDTH - (nx * BASE_WIDTH)
+                        calc_y = BASE_HEIGHT - (ny * BASE_HEIGHT)
+                    elif rot == 3:
+                        calc_x = BASE_WIDTH - (ny * BASE_WIDTH)
+                        calc_y = nx * BASE_HEIGHT
+                    else:
+                        calc_x = nx * BASE_WIDTH
+                        calc_y = ny * BASE_HEIGHT
+
+                    if smooth_x is None:
+                        smooth_x, smooth_y = calc_x, calc_y
+                    else:
+                        smooth_x += ALPHA * (calc_x - smooth_x)
+                        smooth_y += ALPHA * (calc_y - smooth_y)
+
+                    ui.write(e.EV_ABS, e.ABS_X, int(max(0, min(smooth_x, BASE_WIDTH))))
+                    ui.write(e.EV_ABS, e.ABS_Y, int(max(0, min(smooth_y, BASE_HEIGHT))))
+                    ui.syn()
+                    
+                    if not is_touching:
+                        ui.write(e.EV_KEY, e.BTN_TOUCH, 1)
+                        ui.write(e.EV_KEY, e.BTN_LEFT, 1)
+                        ui.syn()
+                        is_touching = True
+                        touch_start_time = time.time()
+                    elif not right_click_fired and (time.time() - touch_start_time) > 2.5:
+                        ui.write(e.EV_KEY, e.BTN_RIGHT, 1); ui.syn()
+                        ui.write(e.EV_KEY, e.BTN_RIGHT, 0); ui.syn()
+                        right_click_fired = True
+                                
+                else: 
+                    if (time.time() - system_state["last_activity"]) > DIM_TIMEOUT:
+                        system_state["target_brightness"] = DIM_BRIGHTNESS
+                    
+                    if is_touching:
+                        ui.write(e.EV_KEY, e.BTN_TOUCH, 0)
+                        ui.write(e.EV_KEY, e.BTN_LEFT, 0)
+                        ui.syn()
+                        is_touching = False
+                        smooth_x, smooth_y = None, None
+            
+            except Exception as err:
+                log(f"Loop Exception: {err}")
+
+            target = system_state["target_brightness"]
+            if abs(current_brightness - target) > 0.001:
+                current_brightness += 0.02 if current_brightness < target else -0.005
+                set_backlight_brightness(current_brightness)
+
+            elapsed = time.time() - start_time
+            if INTERVAL - elapsed > 0: 
+                time.sleep(INTERVAL - elapsed)
+
+if __name__ == "__main__":
+    try: 
+        main()
+    finally: 
+        if pwm is not None:
+            pwm.stop()
+        GPIO.cleanup()
