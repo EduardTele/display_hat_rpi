@@ -2,13 +2,12 @@
 # ============================================================
 #  Installer: BT DPI-Touchscreen am Raspberry Pi (GPIO)
 #  Aufruf:
-#  curl -sSL https://raw.githubusercontent.com/DEIN-GITHUB-NAME/pi-touchscreen/main/install.sh | sudo bash
+#  curl -sSL https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh | sudo bash
 # ============================================================
 set -e
 
-# >>> HIER DEINEN GITHUB-NAMEN EINTRAGEN <<<
-GITHUB_USER="DEIN-GITHUB-NAME"
-REPO="pi-touchscreen"
+GITHUB_USER="EduardTele"
+REPO="display_hat_rpi"
 BRANCH="main"
 RAW="https://raw.githubusercontent.com/${GITHUB_USER}/${REPO}/${BRANCH}"
 
