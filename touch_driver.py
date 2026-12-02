@@ -18,7 +18,7 @@ except IOError:
     print("FEHLER: touch_driver.py läuft bereits in einer anderen Instanz! Beende dieses Skript.")
     sys.exit(0)
 
-DRIVER_VERSION = "1.1.0"
+DRIVER_VERSION = "1.2.0"
 
 # --- KONFIGURATION ---
 BASE_WIDTH, BASE_HEIGHT = 800, 480 
@@ -28,7 +28,10 @@ WAKE_PIN = 19
 RESET_PIN = 26
 BACKLIGHT_PIN = 18 
 
+# Standardwerte - werden von /etc/touch-driver.conf überschrieben (Einstellung beim Installieren)
+DIM_ENABLED = True      # Automatisch dimmen
 DIM_TIMEOUT = 60.0      # Zeit in Sekunden bis zum Abdunkeln
+DESKTOP_WAKE = True     # Auch bei Aktivität im Desktop (z. B. über VNC) aufhellen
 DIM_BRIGHTNESS = 0.32   # Gedimmte Helligkeit (32%)
 MAX_BRIGHTNESS = 0.76   # Volle Helligkeit (76%)
 
@@ -40,6 +43,11 @@ IGNORE_DEVICE_NAMES = ["Universal-Touch-Pro"]
 # als Eingabe (Anteil des Wertebereichs), damit Rauschen nicht aufweckt.
 AXIS_THRESHOLD = 0.15
 
+SETTINGS_FILE = "/etc/touch-driver.conf"
+# Das Desktop-Hilfsprogramm (desktop_wake.py) aktualisiert diese Datei bei Aktivität
+ACTIVITY_DIR = "/run/touch-driver"
+ACTIVITY_FILE = ACTIVITY_DIR + "/desktop-activity"
+
 system_state = {
     "last_activity": time.time(),
     "target_brightness": MAX_BRIGHTNESS
@@ -48,6 +56,55 @@ system_state = {
 def log(msg):
     print(msg)
     sys.stdout.flush()
+
+def load_settings():
+    """Liest /etc/touch-driver.conf (KEY=WERT). Fehlende Werte behalten den Standard."""
+    global DIM_ENABLED, DIM_TIMEOUT, DESKTOP_WAKE
+    values = {}
+    try:
+        with open(SETTINGS_FILE) as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, val = line.split("=", 1)
+                    values[key.strip()] = val.strip().strip('"')
+    except OSError:
+        pass
+    try:
+        DIM_ENABLED = values.get("DIM_ENABLED", "1" if DIM_ENABLED else "0") != "0"
+        DESKTOP_WAKE = values.get("DESKTOP_WAKE", "1" if DESKTOP_WAKE else "0") != "0"
+        DIM_TIMEOUT = max(5.0, float(values.get("DIM_TIMEOUT", DIM_TIMEOUT)))
+    except ValueError as err:
+        log(f"Ungültiger Wert in {SETTINGS_FILE}: {err}")
+    log(f"Einstellungen: Dimmen={'an' if DIM_ENABLED else 'aus'}, "
+        f"nach {int(DIM_TIMEOUT)} s, Desktop/VNC weckt auf={'ja' if DESKTOP_WAKE else 'nein'}")
+
+def prepare_activity_file():
+    """Ordner/Datei anlegen, die das Desktop-Hilfsprogramm (läuft als Benutzer) beschreiben darf."""
+    try:
+        os.makedirs(ACTIVITY_DIR, exist_ok=True)
+        os.chmod(ACTIVITY_DIR, 0o1777)
+        if not os.path.exists(ACTIVITY_FILE):
+            open(ACTIVITY_FILE, "a").close()
+        os.chmod(ACTIVITY_FILE, 0o666)
+    except OSError as err:
+        log(f"Aktivitätsdatei konnte nicht angelegt werden: {err}")
+
+def desktop_activity_monitor():
+    """Prüft, ob das Desktop-Hilfsprogramm Aktivität gemeldet hat (Maus/Tastatur im Desktop, VNC)."""
+    last_seen = None
+    while True:
+        try:
+            mtime = os.stat(ACTIVITY_FILE).st_mtime
+            if last_seen is None:
+                last_seen = mtime
+            elif mtime > last_seen:
+                last_seen = mtime
+                if DESKTOP_WAKE:
+                    wake("Desktop / VNC")
+        except OSError:
+            pass
+        time.sleep(0.3)
 
 def wake(source=""):
     """Benutzer ist aktiv: Timer zurücksetzen und auf volle Helligkeit gehen."""
@@ -223,6 +280,7 @@ def usb_input_monitor():
 
 def main():
     global system_state
+    load_settings()
     rot = get_config_rotation()
 
     init_hardware_once()
@@ -237,6 +295,8 @@ def main():
 
     set_backlight_brightness(MAX_BRIGHTNESS)
     threading.Thread(target=usb_input_monitor, daemon=True).start()
+    prepare_activity_file()
+    threading.Thread(target=desktop_activity_monitor, daemon=True).start()
 
     current_brightness = MAX_BRIGHTNESS
 
@@ -305,7 +365,7 @@ def main():
                         right_click_fired = True
                                 
                 else: 
-                    if (time.time() - system_state["last_activity"]) > DIM_TIMEOUT:
+                    if DIM_ENABLED and (time.time() - system_state["last_activity"]) > DIM_TIMEOUT:
                         system_state["target_brightness"] = DIM_BRIGHTNESS
                     
                     if is_touching:

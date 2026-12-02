@@ -8,7 +8,7 @@
 # ============================================================
 set -e
 
-INSTALLER_VERSION="2.0.0"
+INSTALLER_VERSION="2.1.0"
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
@@ -17,6 +17,8 @@ RAW="https://raw.githubusercontent.com/${GITHUB_USER}/${REPO}/${BRANCH}"
 
 INSTALL_DIR="/opt/touch-driver"
 SERVICE_FILE="/etc/systemd/system/touch.service"
+SETTINGS_FILE="/etc/touch-driver.conf"
+AUTOSTART_FILE="/etc/xdg/autostart/touch-desktop-wake.desktop"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -66,6 +68,75 @@ if ! curl -fsS --max-time 15 -o /dev/null "${RAW}/install.sh"; then
     echo "FEHLER: Keine Verbindung zu GitHub. Ist der Pi online?"
     exit 1
 fi
+
+# ============================================================
+# Einstellungen Hintergrundbeleuchtung (bleiben bei Updates erhalten)
+# ============================================================
+read_setting() {   # read_setting KEY STANDARD
+    local v=""
+    [ -f "$SETTINGS_FILE" ] && v="$(sed -n "s/^$1=\(.*\)/\1/p" "$SETTINGS_FILE" | tail -n 1 | tr -d '"[:space:]')"
+    echo "${v:-$2}"
+}
+CUR_DIM="$(read_setting DIM_ENABLED 1)"
+CUR_TIMEOUT="$(read_setting DIM_TIMEOUT 60)"
+CUR_DESKTOP="$(read_setting DESKTOP_WAKE 1)"
+
+HAS_TTY=0
+if [ -e /dev/tty ] && { true < /dev/tty; } 2>/dev/null; then
+    HAS_TTY=1
+fi
+
+ask_yes_no() {     # ask_yes_no "Frage" STANDARD(1/0)  -> gibt 1 oder 0 aus
+    local def="$2" hint a
+    if [ "$def" = "1" ]; then hint="J/n"; else hint="j/N"; fi
+    while true; do
+        read -r -p "$1 [$hint]: " a < /dev/tty 2>/dev/tty || a=""
+        case "$a" in
+            "")             echo "$def"; return ;;
+            j|J|ja|Ja|y|Y)  echo 1; return ;;
+            n|N|nein|Nein)  echo 0; return ;;
+        esac
+        echo "  Bitte j oder n eingeben." > /dev/tty
+    done
+}
+
+ask_seconds() {    # ask_seconds "Frage" STANDARD
+    local a
+    while true; do
+        read -r -p "$1 [$2]: " a < /dev/tty 2>/dev/tty || a=""
+        if [ -z "$a" ]; then echo "$2"; return; fi
+        if [[ "$a" =~ ^[0-9]+$ ]] && [ "$a" -ge 5 ] && [ "$a" -le 86400 ]; then
+            echo "$a"; return
+        fi
+        echo "  Bitte eine Zahl zwischen 5 und 86400 eingeben." > /dev/tty
+    done
+}
+
+NEW_DIM="$CUR_DIM"; NEW_TIMEOUT="$CUR_TIMEOUT"; NEW_DESKTOP="$CUR_DESKTOP"
+if [ "$HAS_TTY" -eq 1 ]; then
+    {
+        echo "=== Einstellungen Hintergrundbeleuchtung ==="
+        echo "Enter übernimmt die Vorauswahl (Wert in Klammern bzw. großer Buchstabe)."
+        echo ""
+    } > /dev/tty
+    NEW_DIM="$(ask_yes_no "Automatisch dimmen, wenn das Gerät nicht benutzt wird?" "$CUR_DIM")"
+    if [ "$NEW_DIM" = "1" ]; then
+        NEW_TIMEOUT="$(ask_seconds "Nach wie vielen Sekunden ohne Eingabe dimmen?" "$CUR_TIMEOUT")"
+        NEW_DESKTOP="$(ask_yes_no "Auch bei Aktivität im Desktop aufhellen (z. B. Maus über VNC, in allen Programmen)?" "$CUR_DESKTOP")"
+    fi
+    echo "" > /dev/tty
+fi
+if [ "$NEW_DIM" = "1" ]; then
+    echo "Dimmen:      an, nach ${NEW_TIMEOUT} Sekunden"
+    if [ "$NEW_DESKTOP" = "1" ]; then
+        echo "Aufhellen:   Touch, Maus, Tastatur, Gamepad + Desktop/VNC"
+    else
+        echo "Aufhellen:   Touch, Maus, Tastatur, Gamepad (ohne Desktop/VNC)"
+    fi
+else
+    echo "Dimmen:      aus (immer volle Helligkeit)"
+fi
+echo ""
 
 # ============================================================
 # 1. Paketquellen reparieren (alte Versionen liegen im Legacy-Archiv)
@@ -129,6 +200,12 @@ python3 -c "import evdev" 2>/dev/null || pip_install evdev
 # Hardware-PWM-Bibliothek
 pip_install rpi-hardware-pwm || warn "rpi-hardware-pwm konnte nicht installiert werden (Dimmen ohne Funktion)."
 
+# Für das Aufhellen bei Desktop-Aktivität (X11: xprintidle, Wayland: swayidle)
+apt-get install -y xprintidle >/dev/null 2>&1 || warn "xprintidle nicht installierbar (nur für X11-Desktop nötig)."
+if [ "$NEW_BOOT" -eq 1 ]; then
+    apt-get install -y swayidle >/dev/null 2>&1 || warn "swayidle nicht installierbar (nur für Wayland-Desktop nötig)."
+fi
+
 # Kontrolle, ob alle Module importierbar sind
 for MOD in smbus2 evdev RPi.GPIO rpi_hardware_pwm; do
     if python3 -c "import ${MOD}" 2>/dev/null; then
@@ -142,7 +219,7 @@ done
 # 3. Dateien von GitHub holen
 # ============================================================
 info "[3/6] Lade Dateien von GitHub..."
-for f in config.txt touch_driver.py touch.service; do
+for f in config.txt touch_driver.py touch.service desktop_wake.py; do
     curl -fsSL "${RAW}/${f}" -o "${TMP_DIR}/${f}"
     sed -i 's/\r$//' "${TMP_DIR}/${f}"
 done
@@ -246,6 +323,45 @@ else
     echo "    Treiber ist aktuell (Version ${DRIVER_VER:-?})."
 fi
 
+# Einstellungen schreiben
+{
+    echo "# Einstellungen für den Touch-Treiber"
+    echo "# Ändern: Installer erneut ausführen, oder hier ändern und danach"
+    echo "#         sudo systemctl restart touch.service"
+    echo "DIM_ENABLED=${NEW_DIM}"
+    echo "DIM_TIMEOUT=${NEW_TIMEOUT}"
+    echo "DESKTOP_WAKE=${NEW_DESKTOP}"
+} > "${TMP_DIR}/touch-driver.conf"
+SETTINGS_CHANGED=0
+if ! cmp -s "${TMP_DIR}/touch-driver.conf" "$SETTINGS_FILE"; then
+    cp "${TMP_DIR}/touch-driver.conf" "$SETTINGS_FILE"
+    chmod 644 "$SETTINGS_FILE"
+    SETTINGS_CHANGED=1
+    echo "    Einstellungen gespeichert: ${SETTINGS_FILE}"
+fi
+
+# Desktop-Hilfsprogramm (meldet Aktivität im Desktop, auch über VNC)
+HELPER_NEW=0
+[ -f "${INSTALL_DIR}/desktop_wake.py" ] || HELPER_NEW=1
+cp "${TMP_DIR}/desktop_wake.py" "${INSTALL_DIR}/desktop_wake.py"
+chmod 755 "${INSTALL_DIR}/desktop_wake.py"
+mkdir -p "$(dirname "$AUTOSTART_FILE")"
+{
+    echo "[Desktop Entry]"
+    echo "Type=Application"
+    echo "Name=Touch Desktop-Wake"
+    echo "Comment=Meldet Desktop-Aktivität an den Touch-Treiber"
+    echo "Exec=python3 ${INSTALL_DIR}/desktop_wake.py"
+    echo "NoDisplay=true"
+    echo "X-GNOME-Autostart-enabled=true"
+} > "$AUTOSTART_FILE"
+chmod 644 "$AUTOSTART_FILE"
+# labwc (Bookworm/Trixie): falls dessen Autostart die XDG-Autostart-Dateien nicht startet
+LABWC_AUTOSTART="/etc/xdg/labwc/autostart"
+if [ -f "$LABWC_AUTOSTART" ] && ! grep -q "xdg-autostart\|desktop_wake" "$LABWC_AUTOSTART"; then
+    echo "python3 ${INSTALL_DIR}/desktop_wake.py &" >> "$LABWC_AUTOSTART"
+fi
+
 # ============================================================
 # 6. Autostart-Service einrichten
 # ============================================================
@@ -262,12 +378,12 @@ echo ""
 echo "=== Fertig! ==="
 
 # Neustart nur, wenn er wirklich nötig ist
-if [ "$FIRST_INSTALL" -eq 1 ] || [ "$CONFIG_CHANGED" -eq 1 ]; then
+if [ "$FIRST_INSTALL" -eq 1 ] || [ "$CONFIG_CHANGED" -eq 1 ] || [ "$HELPER_NEW" -eq 1 ]; then
     if [ "$FIRST_INSTALL" -eq 1 ] && [ "$NEW_BOOT" -eq 1 ]; then
         echo "Tipp: Für schönere Schrift 'lxappearance' starten und unter"
         echo "Schrift die Kantenglättung deaktivieren."
     fi
-    echo "Die Display-Einstellungen werden erst nach einem Neustart aktiv."
+    echo "Die Änderungen werden erst nach einem Neustart aktiv."
     echo "Fehlersuche nach dem Neustart: sudo journalctl -u touch.service -b"
     echo ""
     # Rückfrage über /dev/tty, weil stdin beim 'curl | bash' belegt ist
@@ -279,9 +395,9 @@ if [ "$FIRST_INSTALL" -eq 1 ] || [ "$CONFIG_CHANGED" -eq 1 ]; then
         n|N) echo "Bitte später manuell neu starten: sudo reboot" ;;
         *)   echo "Starte neu..."; reboot ;;
     esac
-elif [ "$DRIVER_CHANGED" -eq 1 ] || [ "$SERVICE_CHANGED" -eq 1 ]; then
+elif [ "$DRIVER_CHANGED" -eq 1 ] || [ "$SERVICE_CHANGED" -eq 1 ] || [ "$SETTINGS_CHANGED" -eq 1 ]; then
     systemctl restart touch.service
-    echo "Treiber wurde neu gestartet. Ein Neustart des Pi ist nicht nötig."
+    echo "Treiber wurde mit den aktuellen Einstellungen neu gestartet. Ein Neustart des Pi ist nicht nötig."
 else
     echo "Alles ist bereits aktuell. Ein Neustart ist nicht nötig."
 fi
