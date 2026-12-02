@@ -3,19 +3,16 @@
 Installation und Update mit einem Befehl:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh | bash
 ```
 
 Unterstützt Raspberry Pi OS Buster, Bullseye, Bookworm und Trixie (32 und 64 Bit).
-Das Skript erkennt die Version selbst und stellt bei alten Versionen die Paketquellen automatisch auf das Legacy-Archiv um.
-Bei einem Update werden nur die Display-Einstellungen erneuert, andere Einträge in der config.txt bleiben erhalten. Vor jeder Änderung wird ein Backup angelegt.
 
-## Einstellungen Hintergrundbeleuchtung
+Im Menü gibt es:
 
-Beim Installieren bzw. Aktualisieren fragt das Skript:
+- **Schnellinstallation** – Standardwerte: Dimmen nach 60 s, volle Helligkeit 76 %, gedimmt 32 %, Aufhellen auch bei Desktop-/VNC-Aktivität
+- **Benutzerdefiniert** – alle Einstellungen einzeln anpassen
+- **Update** (wenn schon installiert) – gespeicherte Einstellungen behalten
 
-- ob automatisch gedimmt werden soll,
-- nach wie vielen Sekunden ohne Eingabe (Standard: 60),
-- ob auch Aktivität im Desktop aufhellt (z. B. Maus über VNC, in allen Programmen).
-
-Enter übernimmt jeweils die Vorauswahl. Die Werte stehen in `/etc/touch-driver.conf` und bleiben bei Updates erhalten.
+Die Einstellungen stehen in `/etc/touch-driver.conf` und bleiben bei Updates erhalten.
+Bei einem Update werden in der config.txt nur die Display-Einstellungen erneuert, andere Einträge bleiben erhalten. Vor jeder Änderung wird ein Backup angelegt.

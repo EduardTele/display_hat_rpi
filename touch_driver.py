@@ -18,7 +18,7 @@ except IOError:
     print("FEHLER: touch_driver.py läuft bereits in einer anderen Instanz! Beende dieses Skript.")
     sys.exit(0)
 
-DRIVER_VERSION = "1.2.0"
+DRIVER_VERSION = "1.3.0"
 
 # --- KONFIGURATION ---
 BASE_WIDTH, BASE_HEIGHT = 800, 480 
@@ -59,7 +59,7 @@ def log(msg):
 
 def load_settings():
     """Liest /etc/touch-driver.conf (KEY=WERT). Fehlende Werte behalten den Standard."""
-    global DIM_ENABLED, DIM_TIMEOUT, DESKTOP_WAKE
+    global DIM_ENABLED, DIM_TIMEOUT, DESKTOP_WAKE, MAX_BRIGHTNESS, DIM_BRIGHTNESS
     values = {}
     try:
         with open(SETTINGS_FILE) as f:
@@ -74,10 +74,17 @@ def load_settings():
         DIM_ENABLED = values.get("DIM_ENABLED", "1" if DIM_ENABLED else "0") != "0"
         DESKTOP_WAKE = values.get("DESKTOP_WAKE", "1" if DESKTOP_WAKE else "0") != "0"
         DIM_TIMEOUT = max(5.0, float(values.get("DIM_TIMEOUT", DIM_TIMEOUT)))
+        # Helligkeiten stehen in Prozent in der Datei
+        if "MAX_BRIGHTNESS" in values:
+            MAX_BRIGHTNESS = min(1.0, max(0.05, float(values["MAX_BRIGHTNESS"]) / 100.0))
+        if "DIM_BRIGHTNESS" in values:
+            DIM_BRIGHTNESS = min(MAX_BRIGHTNESS, max(0.0, float(values["DIM_BRIGHTNESS"]) / 100.0))
     except ValueError as err:
         log(f"Ungültiger Wert in {SETTINGS_FILE}: {err}")
-    log(f"Einstellungen: Dimmen={'an' if DIM_ENABLED else 'aus'}, "
-        f"nach {int(DIM_TIMEOUT)} s, Desktop/VNC weckt auf={'ja' if DESKTOP_WAKE else 'nein'}")
+    system_state["target_brightness"] = MAX_BRIGHTNESS
+    log(f"Einstellungen: Dimmen={'an' if DIM_ENABLED else 'aus'}, nach {int(DIM_TIMEOUT)} s, "
+        f"Helligkeit {round(MAX_BRIGHTNESS * 100)} % / gedimmt {round(DIM_BRIGHTNESS * 100)} %, "
+        f"Desktop/VNC weckt auf={'ja' if DESKTOP_WAKE else 'nein'}")
 
 def prepare_activity_file():
     """Ordner/Datei anlegen, die das Desktop-Hilfsprogramm (läuft als Benutzer) beschreiben darf."""
@@ -379,8 +386,13 @@ def main():
                 log(f"Loop Exception: {err}")
 
             target = system_state["target_brightness"]
-            if abs(current_brightness - target) > 0.001:
-                current_brightness += 0.02 if current_brightness < target else -0.005
+            diff = target - current_brightness
+            if abs(diff) > 0.001:
+                # schnell aufhellen, langsam abdunkeln - und genau am Ziel anhalten
+                step = 0.02 if diff > 0 else -0.005
+                if abs(step) > abs(diff):
+                    step = diff
+                current_brightness += step
                 set_backlight_brightness(current_brightness)
 
             elapsed = time.time() - start_time

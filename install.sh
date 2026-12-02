@@ -2,36 +2,300 @@
 # ============================================================
 #  Installer / Updater: BT DPI-Touchscreen am Raspberry Pi (GPIO)
 #  Aufruf (Erstinstallation UND Update):
-#  curl -sSL https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh | sudo bash
+#  curl -sSL https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh | bash
 #
 #  Unterstützt: Buster, Bullseye, Bookworm, Trixie (32 und 64 Bit)
 # ============================================================
-set -e
 
-INSTALLER_VERSION="2.1.0"
+INSTALLER_VERSION="3.0.0"
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
 BRANCH="main"
 RAW="https://raw.githubusercontent.com/${GITHUB_USER}/${REPO}/${BRANCH}"
+SELF_URL="${RAW}/install.sh"
 
 INSTALL_DIR="/opt/touch-driver"
 SERVICE_FILE="/etc/systemd/system/touch.service"
 SETTINGS_FILE="/etc/touch-driver.conf"
 AUTOSTART_FILE="/etc/xdg/autostart/touch-desktop-wake.desktop"
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+
+# Standardwerte (Schnellinstallation)
+DEF_DIM=1          # automatisch dimmen
+DEF_TIMEOUT=60     # Sekunden bis zum Dimmen
+DEF_MAX=76         # volle Helligkeit in %
+DEF_DIMB=32        # gedimmte Helligkeit in %
+DEF_DESKTOP=1      # Aufhellen bei Desktop-/VNC-Aktivität
+
+# Aufruf:
+#   ohne Argumente                    -> Menü (läuft ohne Root-Rechte)
+#   --install <einstellungen> <ordner> -> Installation mit Root-Rechten (vom Menü per sudo gestartet)
+# Hintergrund: Ab Bookworm nutzt sudo "use_pty". Ein whiptail-Menü unter sudo nimmt dann
+# bei "curl | ..." keine Tasten an. Deshalb läuft das Menü ohne sudo.
+MODE="${1:-menu}"
 
 info() { echo ">>> $*"; }
 warn() { echo "    WARNUNG: $*"; }
 
-echo "=== Touchscreen-Installer v${INSTALLER_VERSION} ==="
+read_setting() {   # read_setting DATEI KEY STANDARD
+    local v=""
+    [ -f "$1" ] && v="$(sed -n "s/^$2=\(.*\)/\1/p" "$1" | tail -n 1 | tr -d '"[:space:]')"
+    echo "${v:-$3}"
+}
 
-# --- Root-Check ---
+if [ "$MODE" != "--install" ]; then
+# ============================================================
+# MENÜ
+# ============================================================
+. /etc/os-release
+
+sudo_uses_pty() {
+    grep -Eqs '^[[:space:]]*Defaults[[:space:]].*!use_pty' /etc/sudoers /etc/sudoers.d/* && return 1
+    grep -Eqs '^[[:space:]]*Defaults[[:space:]].*use_pty' /etc/sudoers /etc/sudoers.d/* && return 0
+    local v
+    v="$(sudo -V 2>/dev/null | sed -n '1s/^Sudo version \([0-9.]*\).*/\1/p')"
+    [ -n "$v" ] && [ "$(printf '%s\n%s\n' "1.9.14" "$v" | sort -V | head -n1)" = "1.9.14" ]
+}
+
+HAS_TTY=0
+if [ -e /dev/tty ] && { true < /dev/tty; } 2>/dev/null; then
+    HAS_TTY=1
+fi
+
+# whiptail nur, wenn es Tasten empfangen kann (nicht bei "curl | sudo bash" mit use_pty)
+UI="text"
+if [ "$HAS_TTY" -eq 1 ] && command -v whiptail >/dev/null 2>&1; then
+    if ! { [ "$EUID" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ ! -t 0 ] && sudo_uses_pty; }; then
+        UI="whiptail"
+    fi
+fi
+
+# Eigene Datei für den Root-Teil
+WORK="$(mktemp -d /tmp/touch-setup.XXXXXX)"
+chmod 755 "$WORK"
+trap 'rm -rf "$WORK"' EXIT
+if [ -f "$0" ] && head -n 3 "$0" 2>/dev/null | grep -q "BT DPI-Touchscreen"; then
+    SELF_FILE="$(readlink -f "$0")"
+else
+    SELF_FILE="${WORK}/install.sh"
+    if ! curl -fsSL "$SELF_URL" -o "$SELF_FILE"; then
+        echo "FEHLER: Keine Verbindung zu GitHub. Ist der Pi online?"
+        exit 1
+    fi
+    chmod 644 "$SELF_FILE"
+fi
+
+if [ "$EUID" -eq 0 ]; then
+    AS_ROOT=()
+else
+    AS_ROOT=(sudo)
+    if ! sudo -n true 2>/dev/null; then
+        echo "Für die Installation werden Administratorrechte benötigt."
+        sudo -v < /dev/tty || { echo "FEHLER: Keine sudo-Rechte."; exit 1; }
+    fi
+fi
+
+# Aktuelle Werte: gespeicherte Einstellungen oder Standard
+HAS_SAVED=0
+[ -f "$SETTINGS_FILE" ] && HAS_SAVED=1
+load_saved() {
+    S_DIM="$(read_setting "$SETTINGS_FILE" DIM_ENABLED "$DEF_DIM")"
+    S_TIMEOUT="$(read_setting "$SETTINGS_FILE" DIM_TIMEOUT "$DEF_TIMEOUT")"
+    S_MAX="$(read_setting "$SETTINGS_FILE" MAX_BRIGHTNESS "$DEF_MAX")"
+    S_DIMB="$(read_setting "$SETTINGS_FILE" DIM_BRIGHTNESS "$DEF_DIMB")"
+    S_DESKTOP="$(read_setting "$SETTINGS_FILE" DESKTOP_WAKE "$DEF_DESKTOP")"
+}
+load_defaults() {
+    S_DIM="$DEF_DIM"; S_TIMEOUT="$DEF_TIMEOUT"; S_MAX="$DEF_MAX"; S_DIMB="$DEF_DIMB"; S_DESKTOP="$DEF_DESKTOP"
+}
+load_saved
+
+onoff() { [ "$1" = "1" ] && echo "an" || echo "aus"; }
+
+summary() {
+    if [ "$S_DIM" = "1" ]; then
+        echo "Dimmen nach ${S_TIMEOUT} s | Helligkeit ${S_MAX} % / gedimmt ${S_DIMB} % | Desktop/VNC: $(onoff "$S_DESKTOP")"
+    else
+        echo "Kein Dimmen | Helligkeit ${S_MAX} %"
+    fi
+}
+
+# ---------- Eingabe-Bausteine (whiptail oder Text) ----------
+TITLE="Touchscreen-Installer v${INSTALLER_VERSION}"
+MENU_DEFAULT=""    # Eintrag, auf dem die Markierung stehen soll
+
+ui_menu() {   # ui_menu "Text" tag1 item1 tag2 item2 ...  -> gewählter tag
+    local text="$1"; shift
+    if [ "$UI" = "whiptail" ]; then
+        local def=()
+        [ -n "$MENU_DEFAULT" ] && def=(--default-item "$MENU_DEFAULT")
+        whiptail --title "$TITLE" --ok-button "Auswählen" --cancel-button "Zurück" "${def[@]}" \
+            --menu "$text" 22 76 10 "$@" 3>&1 1>&2 2>&3 < /dev/tty || echo "0"
+    else
+        {
+            echo ""
+            echo "=== ${TITLE} ==="
+            echo -e "$text"
+            echo ""
+            while [ $# -gt 0 ]; do printf "  %s) %s\n" "$1" "$2"; shift 2; done
+            echo ""
+        } > /dev/tty
+        local c
+        read -r -p "Auswahl: " c < /dev/tty 2>/dev/tty || c="0"
+        echo "$c" | tr '[:lower:]' '[:upper:]'
+    fi
+}
+
+ui_number() {  # ui_number "Frage" AKTUELL MIN MAX -> Zahl
+    local q="$1" cur="$2" min="$3" max="$4" a
+    while true; do
+        if [ "$UI" = "whiptail" ]; then
+            a="$(whiptail --title "$TITLE" --inputbox "$q\n\nErlaubt: ${min} bis ${max}" 12 70 "$cur" 3>&1 1>&2 2>&3 < /dev/tty)" || { echo "$cur"; return; }
+        else
+            read -r -p "$q (${min}-${max}) [${cur}]: " a < /dev/tty 2>/dev/tty || a=""
+            [ -z "$a" ] && { echo "$cur"; return; }
+        fi
+        if [[ "$a" =~ ^[0-9]+$ ]] && [ "$a" -ge "$min" ] && [ "$a" -le "$max" ]; then
+            echo "$a"; return
+        fi
+        ui_message "Bitte eine ganze Zahl zwischen ${min} und ${max} eingeben."
+    done
+}
+
+ui_message() {
+    if [ "$UI" = "whiptail" ]; then
+        whiptail --title "$TITLE" --msgbox "$1" 10 70 < /dev/tty > /dev/tty 2>&1
+    else
+        echo "  $1" > /dev/tty
+    fi
+}
+
+# ---------- Benutzerdefiniert ----------
+custom_menu() {
+    local c
+    MENU_DEFAULT=""
+    while true; do
+        local na=""
+        [ "$S_DIM" = "1" ] || na="  (Dimmen aus)"
+        c="$(ui_menu "Einstellungen anpassen - Eintrag wählen zum Ändern.\n\n$(summary)" \
+            "1" "$(printf '%-30s %s' 'Automatisch dimmen' "$(onoff "$S_DIM")")" \
+            "2" "$(printf '%-30s %s' 'Dimmen nach' "${S_TIMEOUT} Sekunden${na}")" \
+            "3" "$(printf '%-30s %s' 'Volle Helligkeit' "${S_MAX} %")" \
+            "4" "$(printf '%-30s %s' 'Gedimmte Helligkeit' "${S_DIMB} %${na}")" \
+            "5" "$(printf '%-30s %s' 'Aufhellen bei Desktop/VNC' "$(onoff "$S_DESKTOP")${na}")" \
+            "6" "Standardwerte wiederherstellen" \
+            "I" ">> Installieren mit diesen Einstellungen" \
+            "0" "Zurück zum Hauptmenü")"
+        MENU_DEFAULT="$c"
+        case "$c" in
+            1) [ "$S_DIM" = "1" ] && S_DIM=0 || S_DIM=1 ;;
+            2) S_TIMEOUT="$(ui_number "Nach wie vielen Sekunden ohne Eingabe soll gedimmt werden?" "$S_TIMEOUT" 5 86400)" ;;
+            3) S_MAX="$(ui_number "Volle Helligkeit in Prozent:" "$S_MAX" 5 100)"
+               if [ "$S_DIMB" -gt "$S_MAX" ]; then
+                   S_DIMB="$S_MAX"
+                   ui_message "Die gedimmte Helligkeit wurde auf ${S_MAX} % gesenkt, damit sie nicht heller als die volle Helligkeit ist."
+               fi ;;
+            4) local v
+               v="$(ui_number "Gedimmte Helligkeit in Prozent (höchstens so hell wie die volle Helligkeit, ${S_MAX} %):" "$S_DIMB" 0 "$S_MAX")"
+               S_DIMB="$v" ;;
+            5) [ "$S_DESKTOP" = "1" ] && S_DESKTOP=0 || S_DESKTOP=1 ;;
+            6) load_defaults; ui_message "Standardwerte wiederhergestellt: $(summary)" ;;
+            I) MENU_DEFAULT=""; return 0 ;;
+            0|"") MENU_DEFAULT=""; return 1 ;;
+        esac
+    done
+}
+
+# ---------- Installation starten ----------
+run_install() {
+    local conf="${WORK}/settings.conf"
+    {
+        echo "DIM_ENABLED=${S_DIM}"
+        echo "DIM_TIMEOUT=${S_TIMEOUT}"
+        echo "MAX_BRIGHTNESS=${S_MAX}"
+        echo "DIM_BRIGHTNESS=${S_DIMB}"
+        echo "DESKTOP_WAKE=${S_DESKTOP}"
+    } > "$conf"
+    chmod 644 "$conf"
+    [ "$UI" = "whiptail" ] && clear
+    "${AS_ROOT[@]}" bash "$SELF_FILE" --install "$conf" "$WORK" < /dev/null
+    local rc=$?
+    echo ""
+    if [ "$rc" -ne 0 ]; then
+        echo "Die Installation ist mit einem Fehler abgebrochen (siehe Meldungen oben)."
+        return "$rc"
+    fi
+    if [ -f "${WORK}/reboot" ]; then
+        local a="j"
+        if [ "$HAS_TTY" -eq 1 ]; then
+            read -r -p "Jetzt neu starten? [J/n] " a < /dev/tty 2>/dev/tty || a="j"
+        fi
+        case "$a" in
+            n|N) echo "Bitte später manuell neu starten: sudo reboot" ;;
+            *)   echo "Starte neu..."; "${AS_ROOT[@]}" reboot ;;
+        esac
+    fi
+    return 0
+}
+
+# Ohne Terminal (automatisiert): gespeicherte Einstellungen bzw. Standard installieren
+if [ "$HAS_TTY" -eq 0 ]; then
+    run_install
+    exit $?
+fi
+
+# ---------- Hauptmenü ----------
+while true; do
+    if [ "$HAS_SAVED" -eq 1 ]; then
+        load_saved
+        CHOICE="$(ui_menu "System: ${PRETTY_NAME}\nInstalliert, aktuelle Einstellungen:\n$(summary)" \
+            "1" "Update - gespeicherte Einstellungen behalten" \
+            "2" "Schnellinstallation - Standardwerte (60 s, ${DEF_MAX} % / ${DEF_DIMB} %, alles an)" \
+            "3" "Benutzerdefiniert - Einstellungen anpassen" \
+            "0" "Beenden")"
+        case "$CHOICE" in
+            1) run_install; exit $? ;;
+            2) load_defaults; run_install; exit $? ;;
+            3) custom_menu && { run_install; exit $?; } ;;
+            *) echo "Beendet, nichts geändert."; exit 0 ;;
+        esac
+    else
+        load_defaults
+        CHOICE="$(ui_menu "System: ${PRETTY_NAME}\n\nWie soll installiert werden?" \
+            "1" "Schnellinstallation - Standardwerte (60 s, ${DEF_MAX} % / ${DEF_DIMB} %, alles an)" \
+            "2" "Benutzerdefiniert - Einstellungen anpassen" \
+            "0" "Beenden")"
+        case "$CHOICE" in
+            1) run_install; exit $? ;;
+            2) custom_menu && { run_install; exit $?; } ;;
+            *) echo "Beendet, nichts geändert."; exit 0 ;;
+        esac
+    fi
+done
+fi
+
+# ============================================================
+# INSTALLATION (mit Root-Rechten)
+# ============================================================
+set -e
+SETTINGS_IN="${2:-}"
+STATUS_DIR="${3:-}"
+
 if [ "$EUID" -ne 0 ]; then
-    echo "FEHLER: Bitte mit sudo ausführen."
+    echo "FEHLER: Die Installation braucht Root-Rechte."
     exit 1
 fi
+
+NEW_DIM="$(read_setting "$SETTINGS_IN" DIM_ENABLED "$DEF_DIM")"
+NEW_TIMEOUT="$(read_setting "$SETTINGS_IN" DIM_TIMEOUT "$DEF_TIMEOUT")"
+NEW_MAX="$(read_setting "$SETTINGS_IN" MAX_BRIGHTNESS "$DEF_MAX")"
+NEW_DIMB="$(read_setting "$SETTINGS_IN" DIM_BRIGHTNESS "$DEF_DIMB")"
+NEW_DESKTOP="$(read_setting "$SETTINGS_IN" DESKTOP_WAKE "$DEF_DESKTOP")"
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+echo "=== Touchscreen-Installer v${INSTALLER_VERSION} ==="
 
 # --- System erkennen ---
 . /etc/os-release
@@ -61,6 +325,12 @@ if [ "$FIRST_INSTALL" -eq 1 ]; then
 else
     echo "Modus:       Update"
 fi
+if [ "$NEW_DIM" = "1" ]; then
+    echo "Helligkeit:  ${NEW_MAX} %, gedimmt ${NEW_DIMB} % nach ${NEW_TIMEOUT} s"
+    echo "Desktop/VNC: $([ "$NEW_DESKTOP" = "1" ] && echo "hellt auf" || echo "hellt nicht auf")"
+else
+    echo "Helligkeit:  ${NEW_MAX} %, kein Dimmen"
+fi
 echo ""
 
 # --- Internet prüfen ---
@@ -68,75 +338,6 @@ if ! curl -fsS --max-time 15 -o /dev/null "${RAW}/install.sh"; then
     echo "FEHLER: Keine Verbindung zu GitHub. Ist der Pi online?"
     exit 1
 fi
-
-# ============================================================
-# Einstellungen Hintergrundbeleuchtung (bleiben bei Updates erhalten)
-# ============================================================
-read_setting() {   # read_setting KEY STANDARD
-    local v=""
-    [ -f "$SETTINGS_FILE" ] && v="$(sed -n "s/^$1=\(.*\)/\1/p" "$SETTINGS_FILE" | tail -n 1 | tr -d '"[:space:]')"
-    echo "${v:-$2}"
-}
-CUR_DIM="$(read_setting DIM_ENABLED 1)"
-CUR_TIMEOUT="$(read_setting DIM_TIMEOUT 60)"
-CUR_DESKTOP="$(read_setting DESKTOP_WAKE 1)"
-
-HAS_TTY=0
-if [ -e /dev/tty ] && { true < /dev/tty; } 2>/dev/null; then
-    HAS_TTY=1
-fi
-
-ask_yes_no() {     # ask_yes_no "Frage" STANDARD(1/0)  -> gibt 1 oder 0 aus
-    local def="$2" hint a
-    if [ "$def" = "1" ]; then hint="J/n"; else hint="j/N"; fi
-    while true; do
-        read -r -p "$1 [$hint]: " a < /dev/tty 2>/dev/tty || a=""
-        case "$a" in
-            "")             echo "$def"; return ;;
-            j|J|ja|Ja|y|Y)  echo 1; return ;;
-            n|N|nein|Nein)  echo 0; return ;;
-        esac
-        echo "  Bitte j oder n eingeben." > /dev/tty
-    done
-}
-
-ask_seconds() {    # ask_seconds "Frage" STANDARD
-    local a
-    while true; do
-        read -r -p "$1 [$2]: " a < /dev/tty 2>/dev/tty || a=""
-        if [ -z "$a" ]; then echo "$2"; return; fi
-        if [[ "$a" =~ ^[0-9]+$ ]] && [ "$a" -ge 5 ] && [ "$a" -le 86400 ]; then
-            echo "$a"; return
-        fi
-        echo "  Bitte eine Zahl zwischen 5 und 86400 eingeben." > /dev/tty
-    done
-}
-
-NEW_DIM="$CUR_DIM"; NEW_TIMEOUT="$CUR_TIMEOUT"; NEW_DESKTOP="$CUR_DESKTOP"
-if [ "$HAS_TTY" -eq 1 ]; then
-    {
-        echo "=== Einstellungen Hintergrundbeleuchtung ==="
-        echo "Enter übernimmt die Vorauswahl (Wert in Klammern bzw. großer Buchstabe)."
-        echo ""
-    } > /dev/tty
-    NEW_DIM="$(ask_yes_no "Automatisch dimmen, wenn das Gerät nicht benutzt wird?" "$CUR_DIM")"
-    if [ "$NEW_DIM" = "1" ]; then
-        NEW_TIMEOUT="$(ask_seconds "Nach wie vielen Sekunden ohne Eingabe dimmen?" "$CUR_TIMEOUT")"
-        NEW_DESKTOP="$(ask_yes_no "Auch bei Aktivität im Desktop aufhellen (z. B. Maus über VNC, in allen Programmen)?" "$CUR_DESKTOP")"
-    fi
-    echo "" > /dev/tty
-fi
-if [ "$NEW_DIM" = "1" ]; then
-    echo "Dimmen:      an, nach ${NEW_TIMEOUT} Sekunden"
-    if [ "$NEW_DESKTOP" = "1" ]; then
-        echo "Aufhellen:   Touch, Maus, Tastatur, Gamepad + Desktop/VNC"
-    else
-        echo "Aufhellen:   Touch, Maus, Tastatur, Gamepad (ohne Desktop/VNC)"
-    fi
-else
-    echo "Dimmen:      aus (immer volle Helligkeit)"
-fi
-echo ""
 
 # ============================================================
 # 1. Paketquellen reparieren (alte Versionen liegen im Legacy-Archiv)
@@ -330,6 +531,8 @@ fi
     echo "#         sudo systemctl restart touch.service"
     echo "DIM_ENABLED=${NEW_DIM}"
     echo "DIM_TIMEOUT=${NEW_TIMEOUT}"
+    echo "MAX_BRIGHTNESS=${NEW_MAX}"
+    echo "DIM_BRIGHTNESS=${NEW_DIMB}"
     echo "DESKTOP_WAKE=${NEW_DESKTOP}"
 } > "${TMP_DIR}/touch-driver.conf"
 SETTINGS_CHANGED=0
@@ -377,7 +580,7 @@ systemctl enable touch.service >/dev/null 2>&1 || systemctl enable touch.service
 echo ""
 echo "=== Fertig! ==="
 
-# Neustart nur, wenn er wirklich nötig ist
+# Neustart nur, wenn er wirklich nötig ist (das Menü fragt danach)
 if [ "$FIRST_INSTALL" -eq 1 ] || [ "$CONFIG_CHANGED" -eq 1 ] || [ "$HELPER_NEW" -eq 1 ]; then
     if [ "$FIRST_INSTALL" -eq 1 ] && [ "$NEW_BOOT" -eq 1 ]; then
         echo "Tipp: Für schönere Schrift 'lxappearance' starten und unter"
@@ -385,16 +588,7 @@ if [ "$FIRST_INSTALL" -eq 1 ] || [ "$CONFIG_CHANGED" -eq 1 ] || [ "$HELPER_NEW" 
     fi
     echo "Die Änderungen werden erst nach einem Neustart aktiv."
     echo "Fehlersuche nach dem Neustart: sudo journalctl -u touch.service -b"
-    echo ""
-    # Rückfrage über /dev/tty, weil stdin beim 'curl | bash' belegt ist
-    ANSWER="j"
-    if [ -e /dev/tty ]; then
-        read -r -p "Jetzt neu starten? [J/n] " ANSWER < /dev/tty || ANSWER="j"
-    fi
-    case "$ANSWER" in
-        n|N) echo "Bitte später manuell neu starten: sudo reboot" ;;
-        *)   echo "Starte neu..."; reboot ;;
-    esac
+    if [ -n "$STATUS_DIR" ] && [ -d "$STATUS_DIR" ]; then touch "${STATUS_DIR}/reboot"; fi
 elif [ "$DRIVER_CHANGED" -eq 1 ] || [ "$SERVICE_CHANGED" -eq 1 ] || [ "$SETTINGS_CHANGED" -eq 1 ]; then
     systemctl restart touch.service
     echo "Treiber wurde mit den aktuellen Einstellungen neu gestartet. Ein Neustart des Pi ist nicht nötig."
