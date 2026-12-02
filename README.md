@@ -6,5 +6,6 @@ Installation mit einem Befehl:
 curl -sSL https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh | sudo bash
 ```
 
-Getestet mit Raspberry Pi OS Buster (2021-05-07) und Bookworm (2025-11-24).
+Unterstützt Raspberry Pi OS Buster, Bullseye, Bookworm und Trixie (32 und 64 Bit).
+Das Skript erkennt die Version selbst und stellt bei alten Versionen die Paketquellen automatisch auf das Legacy-Archiv um.
 Die alte config.txt wird vorher als Backup gesichert.
