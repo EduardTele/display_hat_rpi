@@ -18,6 +18,8 @@ except IOError:
     print("FEHLER: touch_driver.py läuft bereits in einer anderen Instanz! Beende dieses Skript.")
     sys.exit(0)
 
+DRIVER_VERSION = "1.1.0"
+
 # --- KONFIGURATION ---
 BASE_WIDTH, BASE_HEIGHT = 800, 480 
 SENSOR_MAX_X, SENSOR_MAX_Y = 1792.0, 1024.0 
@@ -30,6 +32,14 @@ DIM_TIMEOUT = 60.0      # Zeit in Sekunden bis zum Abdunkeln
 DIM_BRIGHTNESS = 0.32   # Gedimmte Helligkeit (32%)
 MAX_BRIGHTNESS = 0.76   # Volle Helligkeit (76%)
 
+# --- AUFWACHEN DURCH ANDERE EINGABEGERÄTE ---
+# Geräte, deren Name einen dieser Texte enthält, wecken die Anzeige NICHT auf.
+# "Universal-Touch-Pro" ist die eigene virtuelle Touch-Eingabe dieses Treibers.
+IGNORE_DEVICE_NAMES = ["Universal-Touch-Pro"]
+# Analoge Achsen (Joystick, Gamepad-Trigger) zählen erst ab dieser Auslenkung
+# als Eingabe (Anteil des Wertebereichs), damit Rauschen nicht aufweckt.
+AXIS_THRESHOLD = 0.15
+
 system_state = {
     "last_activity": time.time(),
     "target_brightness": MAX_BRIGHTNESS
@@ -38,6 +48,14 @@ system_state = {
 def log(msg):
     print(msg)
     sys.stdout.flush()
+
+def wake(source=""):
+    """Benutzer ist aktiv: Timer zurücksetzen und auf volle Helligkeit gehen."""
+    was_dimmed = system_state["target_brightness"] < MAX_BRIGHTNESS
+    system_state["last_activity"] = time.time()
+    system_state["target_brightness"] = MAX_BRIGHTNESS
+    if was_dimmed and source:
+        log(f"Aufgeweckt durch: {source}")
 
 def get_config_rotation():
     paths = ["/boot/firmware/config.txt", "/boot/config.txt"]
@@ -115,21 +133,93 @@ def get_touch_data(bus, mode):
 
     return False, 0, 0, 1, mode
 
+def read_axes(dev):
+    """Wertebereiche der analogen Achsen eines Geräts merken: code -> [min, max, letzter Wert]."""
+    axes = {}
+    try:
+        for code, info in dev.capabilities(absinfo=True).get(e.EV_ABS, []):
+            axes[code] = [info.min, info.max, info.value]
+    except Exception:
+        pass
+    return axes
+
+def is_user_action(ev, axes):
+    """Unterscheidet echte Eingaben von technischem Rauschen."""
+    if ev.type == e.EV_KEY:
+        return ev.value in (1, 2)            # Taste gedrückt oder gehalten (nicht losgelassen)
+    if ev.type == e.EV_REL:
+        return ev.value != 0                 # Maus bewegt, Scrollrad gedreht
+    if ev.type == e.EV_ABS:
+        axis = axes.get(ev.code)
+        if axis is None:
+            return True
+        lo, hi, last = axis
+        span = hi - lo
+        if span <= 0:
+            return True
+        if abs(ev.value - last) >= max(1, span * AXIS_THRESHOLD):
+            axis[2] = ev.value
+            return True
+        return False
+    return False                             # SYN, MSC, LED, ... sind keine Benutzereingaben
+
 def usb_input_monitor():
-    global system_state
-    time.sleep(5)
+    """Überwacht alle Eingabegeräte (Maus, Tastatur, Gamepad, USB-Touch, ...)
+    und weckt die Hintergrundbeleuchtung bei jeder echten Eingabe auf.
+    Neu eingesteckte Geräte werden automatisch erkannt, abgezogene entfernt."""
+    time.sleep(2)
+    devices = {}     # Pfad -> InputDevice
+    axes = {}        # Pfad -> Achsen-Infos
+    last_scan = 0.0
+
+    def drop(path):
+        dev = devices.pop(path, None)
+        axes.pop(path, None)
+        if dev is not None:
+            log(f"Eingabegerät entfernt: {dev.name}")
+            try:
+                dev.close()
+            except Exception:
+                pass
+
     while True:
         try:
-            devices = [InputDevice(path) for path in list_devices() if "Universal-Touch-Pro" not in InputDevice(path).name]
+            now = time.time()
+            if now - last_scan > 2.0:
+                last_scan = now
+                current = set(list_devices())
+                for path in list(devices):
+                    if path not in current:
+                        drop(path)
+                for path in current - set(devices):
+                    try:
+                        dev = InputDevice(path)
+                    except Exception:
+                        continue
+                    if any(name in dev.name for name in IGNORE_DEVICE_NAMES):
+                        dev.close()
+                        continue
+                    devices[path] = dev
+                    axes[path] = read_axes(dev)
+                    log(f"Eingabegerät überwacht: {dev.name}")
+
             if not devices:
-                time.sleep(2)
+                time.sleep(1)
                 continue
-            r, w, x = select.select(devices, [], [], 2.0)
-            if r:
-                system_state["last_activity"] = time.time()
-                system_state["target_brightness"] = MAX_BRIGHTNESS
-        except Exception:
-            time.sleep(2)
+
+            ready, _, _ = select.select(list(devices.values()), [], [], 1.0)
+            for dev in ready:
+                try:
+                    for ev in dev.read():
+                        if is_user_action(ev, axes.get(dev.path, {})):
+                            wake(dev.name)
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    drop(dev.path)           # Gerät wurde abgezogen
+        except Exception as err:
+            log(f"Input-Monitor Fehler: {err}")
+            time.sleep(1)
 
 def main():
     global system_state
@@ -143,7 +233,7 @@ def main():
                    (e.ABS_Y, AbsInfo(0, 0, BASE_HEIGHT, 0, 0, 0))]
     }
     ui = UInput(cap, name="Universal-Touch-Pro")
-    log("Virtual UInput Device geladen.")
+    log(f"Touch-Treiber v{DRIVER_VERSION}: Virtual UInput Device geladen.")
 
     set_backlight_brightness(MAX_BRIGHTNESS)
     threading.Thread(target=usb_input_monitor, daemon=True).start()
@@ -175,8 +265,7 @@ def main():
                 touched, rx, ry, event, new_mode = get_touch_data(bus, display_mode)
                 
                 if touched:
-                    system_state["last_activity"] = time.time()
-                    system_state["target_brightness"] = MAX_BRIGHTNESS
+                    wake("Touchscreen")
 
                     nx = rx / SENSOR_MAX_X
                     ny = ry / SENSOR_MAX_Y

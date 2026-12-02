@@ -1,12 +1,14 @@
 #!/bin/bash
 # ============================================================
-#  Installer: BT DPI-Touchscreen am Raspberry Pi (GPIO)
-#  Aufruf:
+#  Installer / Updater: BT DPI-Touchscreen am Raspberry Pi (GPIO)
+#  Aufruf (Erstinstallation UND Update):
 #  curl -sSL https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh | sudo bash
 #
 #  Unterstützt: Buster, Bullseye, Bookworm, Trixie (32 und 64 Bit)
 # ============================================================
 set -e
+
+INSTALLER_VERSION="2.0.0"
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
@@ -14,13 +16,14 @@ BRANCH="main"
 RAW="https://raw.githubusercontent.com/${GITHUB_USER}/${REPO}/${BRANCH}"
 
 INSTALL_DIR="/opt/touch-driver"
+SERVICE_FILE="/etc/systemd/system/touch.service"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 info() { echo ">>> $*"; }
 warn() { echo "    WARNUNG: $*"; }
 
-echo "=== Touchscreen-Installer ==="
+echo "=== Touchscreen-Installer v${INSTALLER_VERSION} ==="
 
 # --- Root-Check ---
 if [ "$EUID" -ne 0 ]; then
@@ -41,9 +44,21 @@ else
     NEW_BOOT=0     # Buster, Bullseye
 fi
 
+# Erstinstallation oder Update?
+if [ -f "$SERVICE_FILE" ] && [ -f "${INSTALL_DIR}/touch_driver.py" ]; then
+    FIRST_INSTALL=0
+else
+    FIRST_INSTALL=1
+fi
+
 echo "System:      ${PRETTY_NAME}"
 echo "Codename:    ${CODENAME} (${ARCH})"
 echo "Config:      ${CONFIG}"
+if [ "$FIRST_INSTALL" -eq 1 ]; then
+    echo "Modus:       Erstinstallation"
+else
+    echo "Modus:       Update"
+fi
 echo ""
 
 # --- Internet prüfen ---
@@ -56,14 +71,12 @@ fi
 # 1. Paketquellen reparieren (alte Versionen liegen im Legacy-Archiv)
 # ============================================================
 fix_legacy_sources() {
-    local changed=0
     for SRC in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
         [ -f "$SRC" ] || continue
         if grep -q "raspbian.raspberrypi.org" "$SRC"; then
             cp "$SRC" "${SRC}.backup-$(date +%Y%m%d-%H%M%S)"
             sed -i 's|raspbian.raspberrypi.org|legacy.raspbian.org|g' "$SRC"
             echo "    Paketquelle umgestellt: ${SRC}"
-            changed=1
         fi
     done
     return 0
@@ -135,52 +148,140 @@ for f in config.txt touch_driver.py touch.service; do
 done
 
 # ============================================================
-# 4. config.txt ersetzen (mit Backup)
+# 4. config.txt zusammenführen
 # ============================================================
-info "[4/6] Schreibe ${CONFIG} ..."
-BACKUP="${CONFIG}.backup-$(date +%Y%m%d-%H%M%S)"
-cp "$CONFIG" "$BACKUP"
-echo "    Backup der alten Config: ${BACKUP}"
-cp "${TMP_DIR}/config.txt" "$CONFIG"
+# Die Display-Einstellungen stehen in einem markierten Block. Bei einem Update wird
+# nur dieser Block erneuert. Alles außerhalb (z. B. disable_splash=1 vom Bootscreen
+# oder eigene Ergänzungen) bleibt erhalten.
+info "[4/6] Aktualisiere ${CONFIG} ..."
+python3 - "$CONFIG" "${TMP_DIR}/config.txt" "$NEW_BOOT" "${TMP_DIR}/config.new" << 'PYEOF'
+import sys
 
-if [ "$NEW_BOOT" -eq 1 ]; then
-    # Bookworm/Trixie: fkms aktivieren, sonst Blackscreen beim Booten
-    sed -i 's/^#dtoverlay=vc4-fkms-v3d/dtoverlay=vc4-fkms-v3d/' "$CONFIG"
-    echo "    ${CODENAME}: dtoverlay=vc4-fkms-v3d aktiviert."
+cfg_path, tpl_path, new_boot, out_path = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4]
+BEGIN = "# >>> display_hat_rpi - automatisch verwaltet, bitte nicht von Hand ändern >>>"
+END = "# <<< display_hat_rpi <<<"
+# Einstellungen, die bei einer Erstinstallation aus der alten config.txt übernommen werden
+KEEP_ON_FIRST_INSTALL = ("disable_splash",)
+FKMS = "dtoverlay=vc4-fkms-v3d"
+
+try:
+    with open(cfg_path) as f:
+        old = f.read().splitlines()
+except FileNotFoundError:
+    old = []
+with open(tpl_path) as f:
+    tpl = [l.rstrip() for l in f.read().splitlines()]
+
+# fkms nur auf Bookworm/Trixie aktivieren
+if new_boot:
+    tpl = [FKMS if l.strip() == "#" + FKMS else l for l in tpl]
+while tpl and not tpl[-1].strip():
+    tpl.pop()
+block = [BEGIN] + tpl + [END]
+
+def is_setting(line):
+    s = line.strip()
+    return bool(s) and not s.startswith("#")
+
+begin_idx = next((i for i, l in enumerate(old) if l.startswith("# >>> display_hat_rpi")), None)
+end_idx = next((i for i, l in enumerate(old) if l.startswith("# <<< display_hat_rpi")), None)
+
+kept = []
+if begin_idx is not None and end_idx is not None and end_idx > begin_idx:
+    # Update mit Markierung: nur den Block ersetzen
+    mode = "update"
+    before, after = old[:begin_idx], old[end_idx + 1:]
+    kept = [l for l in before + after if is_setting(l)]
+elif any(l.strip().startswith("dpi_output_format=") for l in old):
+    # Altinstallation ohne Markierung: alles übernehmen, was nicht aus der Vorlage stammt
+    mode = "migration"
+    known = {l.strip() for l in tpl} | {FKMS, "#" + FKMS}
+    kept = [l for l in old if is_setting(l) and l.strip() not in known]
+    before = []
+    after = ([""] + ["# Zusätzliche Einstellungen (beim Update übernommen)"] + kept) if kept else []
+else:
+    # Erstinstallation: Vorlage ersetzt die Standard-config, bekannte Fremd-Einstellungen bleiben
+    mode = "neu"
+    kept = [l for l in old if is_setting(l) and l.strip().split("=")[0] in KEEP_ON_FIRST_INSTALL]
+    before = []
+    after = ([""] + kept) if kept else []
+
+new = before + block + after
+with open(out_path, "w") as f:
+    f.write("\n".join(new).rstrip("\n") + "\n")
+
+print("    Modus: " + {"update": "Update (nur Display-Block erneuert)",
+                       "migration": "Umstellung auf markierten Block",
+                       "neu": "Erstinstallation"}[mode])
+for l in kept:
+    print("    Übernommen: " + l.strip())
+PYEOF
+
+CONFIG_CHANGED=0
+if ! cmp -s "$CONFIG" "${TMP_DIR}/config.new"; then
+    BACKUP="${CONFIG}.backup-$(date +%Y%m%d-%H%M%S)"
+    cp "$CONFIG" "$BACKUP"
+    cp "${TMP_DIR}/config.new" "$CONFIG"
+    CONFIG_CHANGED=1
+    echo "    Geändert. Backup der alten Config: ${BACKUP}"
+else
+    echo "    Keine Änderung nötig."
 fi
 
 # ============================================================
 # 5. Treiber installieren
 # ============================================================
-info "[5/6] Installiere Touch-Treiber nach ${INSTALL_DIR} ..."
+info "[5/6] Touch-Treiber in ${INSTALL_DIR} ..."
+DRIVER_CHANGED=0
 mkdir -p "$INSTALL_DIR"
-cp "${TMP_DIR}/touch_driver.py" "${INSTALL_DIR}/touch_driver.py"
+if ! cmp -s "${TMP_DIR}/touch_driver.py" "${INSTALL_DIR}/touch_driver.py"; then
+    cp "${TMP_DIR}/touch_driver.py" "${INSTALL_DIR}/touch_driver.py"
+    DRIVER_CHANGED=1
+fi
 chmod 755 "${INSTALL_DIR}/touch_driver.py"
+DRIVER_VER="$(sed -n 's/^DRIVER_VERSION = "\(.*\)"/\1/p' "${INSTALL_DIR}/touch_driver.py")"
+if [ "$DRIVER_CHANGED" -eq 1 ]; then
+    echo "    Treiber aktualisiert (Version ${DRIVER_VER:-?})."
+else
+    echo "    Treiber ist aktuell (Version ${DRIVER_VER:-?})."
+fi
 
 # ============================================================
 # 6. Autostart-Service einrichten
 # ============================================================
-info "[6/6] Richte Autostart-Service ein..."
-systemctl stop touch.service 2>/dev/null || true
-cp "${TMP_DIR}/touch.service" /etc/systemd/system/touch.service
-systemctl daemon-reload
-systemctl enable touch.service
+info "[6/6] Autostart-Service ..."
+SERVICE_CHANGED=0
+if ! cmp -s "${TMP_DIR}/touch.service" "$SERVICE_FILE"; then
+    cp "${TMP_DIR}/touch.service" "$SERVICE_FILE"
+    SERVICE_CHANGED=1
+    systemctl daemon-reload
+fi
+systemctl enable touch.service >/dev/null 2>&1 || systemctl enable touch.service
 
 echo ""
-echo "=== Installation abgeschlossen! ==="
-if [ "$NEW_BOOT" -eq 1 ]; then
-    echo "Tipp: Für schönere Schrift 'lxappearance' starten und unter"
-    echo "Schrift die Kantenglättung deaktivieren."
-fi
-echo "Fehlersuche nach dem Neustart: sudo journalctl -u touch.service -b"
-echo ""
+echo "=== Fertig! ==="
 
-# Rückfrage über /dev/tty, weil stdin beim 'curl | bash' belegt ist
-ANSWER="j"
-if [ -e /dev/tty ]; then
-    read -r -p "Jetzt neu starten? [J/n] " ANSWER < /dev/tty || ANSWER="j"
+# Neustart nur, wenn er wirklich nötig ist
+if [ "$FIRST_INSTALL" -eq 1 ] || [ "$CONFIG_CHANGED" -eq 1 ]; then
+    if [ "$FIRST_INSTALL" -eq 1 ] && [ "$NEW_BOOT" -eq 1 ]; then
+        echo "Tipp: Für schönere Schrift 'lxappearance' starten und unter"
+        echo "Schrift die Kantenglättung deaktivieren."
+    fi
+    echo "Die Display-Einstellungen werden erst nach einem Neustart aktiv."
+    echo "Fehlersuche nach dem Neustart: sudo journalctl -u touch.service -b"
+    echo ""
+    # Rückfrage über /dev/tty, weil stdin beim 'curl | bash' belegt ist
+    ANSWER="j"
+    if [ -e /dev/tty ]; then
+        read -r -p "Jetzt neu starten? [J/n] " ANSWER < /dev/tty || ANSWER="j"
+    fi
+    case "$ANSWER" in
+        n|N) echo "Bitte später manuell neu starten: sudo reboot" ;;
+        *)   echo "Starte neu..."; reboot ;;
+    esac
+elif [ "$DRIVER_CHANGED" -eq 1 ] || [ "$SERVICE_CHANGED" -eq 1 ]; then
+    systemctl restart touch.service
+    echo "Treiber wurde neu gestartet. Ein Neustart des Pi ist nicht nötig."
+else
+    echo "Alles ist bereits aktuell. Ein Neustart ist nicht nötig."
 fi
-case "$ANSWER" in
-    n|N) echo "Bitte später manuell neu starten: sudo reboot" ;;
-    *)   echo "Starte neu..."; reboot ;;
-esac
