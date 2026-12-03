@@ -18,7 +18,7 @@ except IOError:
     print("FEHLER: touch_driver.py läuft bereits in einer anderen Instanz! Beende dieses Skript.")
     sys.exit(0)
 
-DRIVER_VERSION = "1.3.0"
+DRIVER_VERSION = "1.4.0"
 
 # --- KONFIGURATION ---
 BASE_WIDTH, BASE_HEIGHT = 800, 480 
@@ -32,6 +32,7 @@ BACKLIGHT_PIN = 18
 DIM_ENABLED = True      # Automatisch dimmen
 DIM_TIMEOUT = 60.0      # Zeit in Sekunden bis zum Abdunkeln
 DESKTOP_WAKE = True     # Auch bei Aktivität im Desktop (z. B. über VNC) aufhellen
+ROTATION = None         # 0-3 aus der Einstellungsdatei (None = aus config.txt lesen)
 DIM_BRIGHTNESS = 0.32   # Gedimmte Helligkeit (32%)
 MAX_BRIGHTNESS = 0.76   # Volle Helligkeit (76%)
 
@@ -59,7 +60,7 @@ def log(msg):
 
 def load_settings():
     """Liest /etc/touch-driver.conf (KEY=WERT). Fehlende Werte behalten den Standard."""
-    global DIM_ENABLED, DIM_TIMEOUT, DESKTOP_WAKE, MAX_BRIGHTNESS, DIM_BRIGHTNESS
+    global DIM_ENABLED, DIM_TIMEOUT, DESKTOP_WAKE, MAX_BRIGHTNESS, DIM_BRIGHTNESS, ROTATION
     values = {}
     try:
         with open(SETTINGS_FILE) as f:
@@ -77,6 +78,8 @@ def load_settings():
         # Helligkeiten stehen in Prozent in der Datei
         if "MAX_BRIGHTNESS" in values:
             MAX_BRIGHTNESS = min(1.0, max(0.05, float(values["MAX_BRIGHTNESS"]) / 100.0))
+        if values.get("ROTATION", "") in ("0", "1", "2", "3"):
+            ROTATION = int(values["ROTATION"])
         if "DIM_BRIGHTNESS" in values:
             DIM_BRIGHTNESS = min(MAX_BRIGHTNESS, max(0.0, float(values["DIM_BRIGHTNESS"]) / 100.0))
     except ValueError as err:
@@ -288,7 +291,8 @@ def usb_input_monitor():
 def main():
     global system_state
     load_settings()
-    rot = get_config_rotation()
+    rot = ROTATION if ROTATION is not None else get_config_rotation()
+    log(f"Touch-Ausrichtung: {rot * 90}°")
 
     init_hardware_once()
 

@@ -7,7 +7,7 @@
 #  Unterstützt: Buster, Bullseye, Bookworm, Trixie (32 und 64 Bit)
 # ============================================================
 
-INSTALLER_VERSION="3.2.0"
+INSTALLER_VERSION="3.3.0"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
@@ -26,6 +26,9 @@ DEF_TIMEOUT=60     # Sekunden bis zum Dimmen
 DEF_MAX=76         # volle Helligkeit in %
 DEF_DIMB=32        # gedimmte Helligkeit in %
 DEF_DESKTOP=1      # Aufhellen bei Desktop-/VNC-Aktivität
+DEF_ROT=0          # Ausrichtung: 0 = 0°, 1 = 90°, 2 = 180°, 3 = 270° (im Uhrzeigersinn)
+DEF_OS=0           # Bildrand (Overscan) verwenden
+DEF_OS_L=4; DEF_OS_R=4; DEF_OS_T=5; DEF_OS_B=5   # Bildrand in Pixeln
 
 # Aufruf:
 #   ohne Argumente                    -> Menü (läuft ohne Root-Rechte)
@@ -88,6 +91,12 @@ else
     chmod 644 "$SELF_FILE"
 fi
 
+# Maßgebliche Versionsnummer steht in version.xml im Repo
+REPO_VERSION="$(curl -fsSL "${RAW}/version.xml?nocache=$(date +%s%N)" 2>/dev/null \
+    | sed -n 's:.*<version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</version>.*:\1:p' | head -n 1)"
+[ -n "$REPO_VERSION" ] && INSTALLER_VERSION="$REPO_VERSION"
+echo "$INSTALLER_VERSION" > "${WORK}/repo_version"
+
 if [ "$EUID" -eq 0 ]; then
     AS_ROOT=()
 else
@@ -121,13 +130,29 @@ load_saved() {
     S_MAX="$(read_setting "$SETTINGS_FILE" MAX_BRIGHTNESS "$DEF_MAX")"
     S_DIMB="$(read_setting "$SETTINGS_FILE" DIM_BRIGHTNESS "$DEF_DIMB")"
     S_DESKTOP="$(read_setting "$SETTINGS_FILE" DESKTOP_WAKE "$DEF_DESKTOP")"
+    S_ROT="$(read_setting "$SETTINGS_FILE" ROTATION "$DEF_ROT")"
+    S_OS="$(read_setting "$SETTINGS_FILE" OVERSCAN "$DEF_OS")"
+    S_OS_L="$(read_setting "$SETTINGS_FILE" OVERSCAN_LEFT "$DEF_OS_L")"
+    S_OS_R="$(read_setting "$SETTINGS_FILE" OVERSCAN_RIGHT "$DEF_OS_R")"
+    S_OS_T="$(read_setting "$SETTINGS_FILE" OVERSCAN_TOP "$DEF_OS_T")"
+    S_OS_B="$(read_setting "$SETTINGS_FILE" OVERSCAN_BOTTOM "$DEF_OS_B")"
 }
 load_defaults() {
     S_DIM="$DEF_DIM"; S_TIMEOUT="$DEF_TIMEOUT"; S_MAX="$DEF_MAX"; S_DIMB="$DEF_DIMB"; S_DESKTOP="$DEF_DESKTOP"
+    S_ROT="$DEF_ROT"; S_OS="$DEF_OS"; S_OS_L="$DEF_OS_L"; S_OS_R="$DEF_OS_R"; S_OS_T="$DEF_OS_T"; S_OS_B="$DEF_OS_B"
 }
 load_saved
 
 onoff() { [ "$1" = "1" ] && echo "an" || echo "aus"; }
+
+rot_text() { echo "$(( ${1:-0} * 90 ))°"; }
+os_text() {
+    if [ "$S_OS" = "1" ]; then
+        echo "links ${S_OS_L}, rechts ${S_OS_R}, oben ${S_OS_T}, unten ${S_OS_B} px"
+    else
+        echo "aus"
+    fi
+}
 
 summary() {
     if [ "$S_DIM" = "1" ]; then
@@ -135,6 +160,7 @@ summary() {
     else
         echo "Kein Dimmen | Helligkeit ${S_MAX} %"
     fi
+    echo "Ausrichtung $(rot_text "$S_ROT") | Bildrand: $(os_text)"
 }
 
 # ---------- Eingabe-Bausteine (dialog, whiptail oder Text) ----------
@@ -148,10 +174,10 @@ ui_menu() {   # ui_menu "Text" "Zurück-Beschriftung" tag1 item1 tag2 item2 ... 
     case "$UI" in
         dialog)
             dialog --title "$TITLE" --ok-label "Auswählen" --cancel-label "$back" "${def[@]}" \
-                --menu "$text" 22 76 10 "$@" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
+                --menu "$text" 22 76 10 "$@" 3>&1 1>&2 2>&3 < /dev/tty || echo "" ;;
         whiptail)
             whiptail --title "$TITLE" --ok-button "Auswählen" --cancel-button "$back" "${def[@]}" \
-                --menu "$text" 22 76 10 "$@" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
+                --menu "$text" 22 76 10 "$@" 3>&1 1>&2 2>&3 < /dev/tty || echo "" ;;
         *)
             {
                 echo ""
@@ -162,7 +188,7 @@ ui_menu() {   # ui_menu "Text" "Zurück-Beschriftung" tag1 item1 tag2 item2 ... 
                 echo ""
             } > /dev/tty
             local c
-            read -r -p "Auswahl: " c < /dev/tty 2>/dev/tty || c="0"
+            read -r -p "Auswahl: " c < /dev/tty 2>/dev/tty || c=""
             echo "$c" | tr '[:lower:]' '[:upper:]' ;;
     esac
 }
@@ -223,9 +249,46 @@ ui_pick() {    # ui_pick "Frage" AKTUELL EINHEIT MIN MAX wert1 wert2 ...
     MENU_DEFAULT="$saved_default"
     case "$c" in
         E) ui_number "$q" "$cur" "$min" "$max" ;;
-        0|"") echo "$cur" ;;
+        "") echo "$cur" ;;
         *)  if [[ "$c" =~ ^[0-9]+$ ]]; then echo "$c"; else echo "$cur"; fi ;;
     esac
+}
+
+rotation_menu() {
+    local c saved="$MENU_DEFAULT"
+    MENU_DEFAULT="R${S_ROT}"
+    c="$(ui_menu "Ausrichtung des Bildes (im Uhrzeigersinn gedreht).\nDie Touch-Eingabe wird automatisch mitgedreht." "Zurück" \
+        "R0" "0°     normal (Querformat)" \
+        "R1" "90°    Hochformat, nach rechts gedreht" \
+        "R2" "180°   auf dem Kopf" \
+        "R3" "270°   Hochformat, nach links gedreht")"
+    MENU_DEFAULT="$saved"
+    case "$c" in
+        R[0-3]) S_ROT="${c#R}" ;;
+    esac
+}
+
+overscan_menu() {
+    local c saved="$MENU_DEFAULT"
+    MENU_DEFAULT=""
+    while true; do
+        c="$(ui_menu "Bildrand (Overscan): rückt das Bild vom Rand ab, falls es am Display\nabgeschnitten ist. Werte in Pixeln." "Zurück" \
+            "1" "$(printf '%-24s %s' 'Bildrand verwenden' "$(onoff "$S_OS")")" \
+            "2" "$(printf '%-24s %s' 'Links' "${S_OS_L} px")" \
+            "3" "$(printf '%-24s %s' 'Rechts' "${S_OS_R} px")" \
+            "4" "$(printf '%-24s %s' 'Oben' "${S_OS_T} px")" \
+            "5" "$(printf '%-24s %s' 'Unten' "${S_OS_B} px")" \
+            "0" "Fertig")"
+        MENU_DEFAULT="$c"
+        case "$c" in
+            1) [ "$S_OS" = "1" ] && S_OS=0 || S_OS=1 ;;
+            2) S_OS_L="$(ui_pick "Bildrand links:" "$S_OS_L" "px" 0 200 0 2 4 5 8 10 15 20 30 40)"; S_OS=1 ;;
+            3) S_OS_R="$(ui_pick "Bildrand rechts:" "$S_OS_R" "px" 0 200 0 2 4 5 8 10 15 20 30 40)"; S_OS=1 ;;
+            4) S_OS_T="$(ui_pick "Bildrand oben:" "$S_OS_T" "px" 0 200 0 2 4 5 8 10 15 20 30 40)"; S_OS=1 ;;
+            5) S_OS_B="$(ui_pick "Bildrand unten:" "$S_OS_B" "px" 0 200 0 2 4 5 8 10 15 20 30 40)"; S_OS=1 ;;
+            *) MENU_DEFAULT="$saved"; return ;;
+        esac
+    done
 }
 
 # ---------- Benutzerdefiniert ----------
@@ -241,7 +304,9 @@ custom_menu() {
             "3" "$(printf '%-30s %s' 'Volle Helligkeit' "${S_MAX} %")" \
             "4" "$(printf '%-30s %s' 'Gedimmte Helligkeit' "${S_DIMB} %${na}")" \
             "5" "$(printf '%-30s %s' 'Aufhellen bei Desktop/VNC' "$(onoff "$S_DESKTOP")${na}")" \
-            "6" "Standardwerte wiederherstellen" \
+            "6" "$(printf '%-30s %s' 'Bildschirm-Ausrichtung' "$(rot_text "$S_ROT")")" \
+            "7" "$(printf '%-30s %s' 'Bildrand (Overscan)' "$(os_text)")" \
+            "8" "Standardwerte wiederherstellen" \
             "I" ">> Installieren mit diesen Einstellungen" \
             "0" "Zurück zum Hauptmenü")"
         MENU_DEFAULT="$c"
@@ -257,7 +322,9 @@ custom_menu() {
             4) S_DIMB="$(ui_pick "Gedimmte Helligkeit (höchstens ${S_MAX} %):" "$S_DIMB" "%" 0 "$S_MAX" \
                    60 50 40 32 25 20 10 5 0)" ;;
             5) [ "$S_DESKTOP" = "1" ] && S_DESKTOP=0 || S_DESKTOP=1 ;;
-            6) load_defaults; ui_message "Standardwerte wiederhergestellt:\n$(summary)" ;;
+            6) rotation_menu ;;
+            7) overscan_menu ;;
+            8) load_defaults; ui_message "Standardwerte wiederhergestellt:\n$(summary)" ;;
             I) MENU_DEFAULT=""; return 0 ;;
             0|"") MENU_DEFAULT=""; return 1 ;;
         esac
@@ -281,6 +348,12 @@ run_install() {
         echo "MAX_BRIGHTNESS=${S_MAX}"
         echo "DIM_BRIGHTNESS=${S_DIMB}"
         echo "DESKTOP_WAKE=${S_DESKTOP}"
+        echo "ROTATION=${S_ROT}"
+        echo "OVERSCAN=${S_OS}"
+        echo "OVERSCAN_LEFT=${S_OS_L}"
+        echo "OVERSCAN_RIGHT=${S_OS_R}"
+        echo "OVERSCAN_TOP=${S_OS_T}"
+        echo "OVERSCAN_BOTTOM=${S_OS_B}"
     } > "$conf"
     chmod 644 "$conf"
     if [ "$UI" = "dialog" ]; then
@@ -330,7 +403,7 @@ while true; do
         load_saved
         CHOICE="$(ui_menu "System: ${PRETTY_NAME}\nInstalliert, aktuelle Einstellungen:\n$(summary)" "Beenden" \
             "1" "Update - gespeicherte Einstellungen behalten" \
-            "2" "Schnellinstallation - Standardwerte (60 s, ${DEF_MAX} % / ${DEF_DIMB} %, alles an)" \
+            "2" "Schnellinstallation - Standardwerte (60 s, ${DEF_MAX} % / ${DEF_DIMB} %, 0°)" \
             "3" "Benutzerdefiniert - Einstellungen anpassen" \
             "0" "Beenden")"
         case "$CHOICE" in
@@ -342,7 +415,7 @@ while true; do
     else
         load_defaults
         CHOICE="$(ui_menu "System: ${PRETTY_NAME}\n\nWie soll installiert werden?" "Beenden" \
-            "1" "Schnellinstallation - Standardwerte (60 s, ${DEF_MAX} % / ${DEF_DIMB} %, alles an)" \
+            "1" "Schnellinstallation - Standardwerte (60 s, ${DEF_MAX} % / ${DEF_DIMB} %, 0°)" \
             "2" "Benutzerdefiniert - Einstellungen anpassen" \
             "0" "Beenden")"
         case "$CHOICE" in
@@ -360,6 +433,9 @@ fi
 set -e
 SETTINGS_IN="${2:-}"
 STATUS_DIR="${3:-}"
+if [ -n "$STATUS_DIR" ] && [ -s "${STATUS_DIR}/repo_version" ]; then
+    INSTALLER_VERSION="$(cat "${STATUS_DIR}/repo_version")"
+fi
 
 if [ "$EUID" -ne 0 ]; then
     echo "FEHLER: Die Installation braucht Root-Rechte."
@@ -371,6 +447,17 @@ NEW_TIMEOUT="$(read_setting "$SETTINGS_IN" DIM_TIMEOUT "$DEF_TIMEOUT")"
 NEW_MAX="$(read_setting "$SETTINGS_IN" MAX_BRIGHTNESS "$DEF_MAX")"
 NEW_DIMB="$(read_setting "$SETTINGS_IN" DIM_BRIGHTNESS "$DEF_DIMB")"
 NEW_DESKTOP="$(read_setting "$SETTINGS_IN" DESKTOP_WAKE "$DEF_DESKTOP")"
+NEW_ROT="$(read_setting "$SETTINGS_IN" ROTATION "$DEF_ROT")"
+NEW_OS="$(read_setting "$SETTINGS_IN" OVERSCAN "$DEF_OS")"
+NEW_OS_L="$(read_setting "$SETTINGS_IN" OVERSCAN_LEFT "$DEF_OS_L")"
+NEW_OS_R="$(read_setting "$SETTINGS_IN" OVERSCAN_RIGHT "$DEF_OS_R")"
+NEW_OS_T="$(read_setting "$SETTINGS_IN" OVERSCAN_TOP "$DEF_OS_T")"
+NEW_OS_B="$(read_setting "$SETTINGS_IN" OVERSCAN_BOTTOM "$DEF_OS_B")"
+[[ "$NEW_ROT" =~ ^[0-3]$ ]] || NEW_ROT=0
+for v in NEW_OS_L NEW_OS_R NEW_OS_T NEW_OS_B; do
+    [[ "${!v}" =~ ^[0-9]+$ ]] || printf -v "$v" '%s' 0
+done
+OLD_ROT="$(read_setting "$SETTINGS_FILE" ROTATION 0)"
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -410,6 +497,12 @@ if [ "$NEW_DIM" = "1" ]; then
     echo "Desktop/VNC: $([ "$NEW_DESKTOP" = "1" ] && echo "hellt auf" || echo "hellt nicht auf")"
 else
     echo "Helligkeit:  ${NEW_MAX} %, kein Dimmen"
+fi
+echo "Ausrichtung: $(( NEW_ROT * 90 ))°"
+if [ "$NEW_OS" = "1" ]; then
+    echo "Bildrand:    links ${NEW_OS_L}, rechts ${NEW_OS_R}, oben ${NEW_OS_T}, unten ${NEW_OS_B} px"
+else
+    echo "Bildrand:    aus"
 fi
 echo ""
 
@@ -485,6 +578,9 @@ pip_install rpi-hardware-pwm || warn "rpi-hardware-pwm konnte nicht installiert 
 apt-get install -y xprintidle >/dev/null 2>&1 || warn "xprintidle nicht installierbar (nur für X11-Desktop nötig)."
 if [ "$NEW_BOOT" -eq 1 ]; then
     apt-get install -y swayidle >/dev/null 2>&1 || warn "swayidle nicht installierbar (nur für Wayland-Desktop nötig)."
+    # Drehen des Bildes im Desktop (Wayland: wlr-randr, X11: xrandr)
+    apt-get install -y wlr-randr >/dev/null 2>&1 || warn "wlr-randr nicht installierbar (nur für Wayland-Desktop nötig)."
+    apt-get install -y x11-xserver-utils >/dev/null 2>&1 || warn "xrandr nicht installierbar (nur für X11-Desktop nötig)."
 fi
 
 # Kontrolle, ob alle Module importierbar sind
@@ -500,7 +596,7 @@ done
 # 3. Dateien von GitHub holen
 # ============================================================
 info "[3/6] Lade Dateien von GitHub..."
-for f in config.txt touch_driver.py touch.service desktop_wake.py; do
+for f in config.txt touch_driver.py touch.service desktop_wake.py rotate_screen.sh; do
     curl -fsSL "${RAW}/${f}?nocache=$(date +%s%N)" -o "${TMP_DIR}/${f}"
     sed -i 's/\r$//' "${TMP_DIR}/${f}"
 done
@@ -512,10 +608,16 @@ done
 # nur dieser Block erneuert. Alles außerhalb (z. B. disable_splash=1 vom Bootscreen
 # oder eigene Ergänzungen) bleibt erhalten.
 info "[4/6] Aktualisiere ${CONFIG} ..."
-python3 - "$CONFIG" "${TMP_DIR}/config.txt" "$NEW_BOOT" "${TMP_DIR}/config.new" << 'PYEOF'
+python3 - "$CONFIG" "${TMP_DIR}/config.txt" "$NEW_BOOT" "${TMP_DIR}/config.new" \
+    "$NEW_ROT" "$NEW_OS" "$NEW_OS_L" "$NEW_OS_R" "$NEW_OS_T" "$NEW_OS_B" << 'PYEOF'
 import sys
 
 cfg_path, tpl_path, new_boot, out_path = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4]
+rot, use_os = int(sys.argv[5]), sys.argv[6] == "1"
+os_l, os_r, os_t, os_b = sys.argv[7:11]
+# Diese Einträge verwaltet der Installer selbst (Bildrand, Ausrichtung)
+MANAGED = ("disable_overscan=", "overscan_left=", "overscan_right=", "overscan_top=",
+           "overscan_bottom=", "display_rotate=", "display_lcd_rotate=")
 BEGIN = "# >>> display_hat_rpi - automatisch verwaltet, bitte nicht von Hand ändern >>>"
 END = "# <<< display_hat_rpi <<<"
 # Einstellungen, die bei einer Erstinstallation aus der alten config.txt übernommen werden
@@ -529,6 +631,33 @@ except FileNotFoundError:
     old = []
 with open(tpl_path) as f:
     tpl = [l.rstrip() for l in f.read().splitlines()]
+tpl_original = list(tpl)
+
+def managed(line):
+    return line.strip().startswith(MANAGED)
+
+# Bildrand an der Stelle der bisherigen Overscan-Zeilen einsetzen
+pos = next((i for i, l in enumerate(tpl) if managed(l)), None)
+tpl = [l for l in tpl if not managed(l)]
+if use_os:
+    os_lines = ["disable_overscan=0", "overscan_left=" + os_l, "overscan_right=" + os_r,
+                "overscan_top=" + os_t, "overscan_bottom=" + os_b]
+else:
+    os_lines = ["disable_overscan=1"]
+if pos is None:
+    pos = len(tpl)
+tpl[pos:pos] = os_lines
+
+# Ausrichtung: auf Buster/Bullseye dreht die Firmware das Bild,
+# auf Bookworm/Trixie (fkms) übernimmt das der Desktop (rotate_screen.sh)
+if not new_boot and rot:
+    if rot in (1, 3):
+        swap = {"framebuffer_width": "framebuffer_height", "framebuffer_height": "framebuffer_width"}
+        values = {l.split("=", 1)[0].strip(): l.split("=", 1)[1].strip()
+                  for l in tpl if l.strip().split("=", 1)[0] in swap and "=" in l}
+        tpl = [swap[l.split("=", 1)[0].strip()] + "=" + values[l.split("=", 1)[0].strip()]
+               if "=" in l and l.split("=", 1)[0].strip() in swap and len(values) == 2 else l for l in tpl]
+    tpl.append("display_rotate=%d" % rot)
 
 # fkms nur auf Bookworm/Trixie aktivieren
 if new_boot:
@@ -549,12 +678,17 @@ if begin_idx is not None and end_idx is not None and end_idx > begin_idx:
     # Update mit Markierung: nur den Block ersetzen
     mode = "update"
     before, after = old[:begin_idx], old[end_idx + 1:]
+    for l in before + after:
+        if is_setting(l) and managed(l):
+            print("    Entfernt (wird jetzt vom Installer verwaltet): " + l.strip())
+    before = [l for l in before if not managed(l)]
+    after = [l for l in after if not managed(l)]
     kept = [l for l in before + after if is_setting(l)]
 elif any(l.strip().startswith("dpi_output_format=") for l in old):
     # Altinstallation ohne Markierung: alles übernehmen, was nicht aus der Vorlage stammt
     mode = "migration"
-    known = {l.strip() for l in tpl} | {FKMS, "#" + FKMS}
-    kept = [l for l in old if is_setting(l) and l.strip() not in known]
+    known = {l.strip() for l in tpl + tpl_original} | {FKMS, "#" + FKMS}
+    kept = [l for l in old if is_setting(l) and l.strip() not in known and not managed(l)]
     before = []
     after = ([""] + ["# Zusätzliche Einstellungen (beim Update übernommen)"] + kept) if kept else []
 else:
@@ -614,6 +748,12 @@ fi
     echo "MAX_BRIGHTNESS=${NEW_MAX}"
     echo "DIM_BRIGHTNESS=${NEW_DIMB}"
     echo "DESKTOP_WAKE=${NEW_DESKTOP}"
+    echo "ROTATION=${NEW_ROT}"
+    echo "OVERSCAN=${NEW_OS}"
+    echo "OVERSCAN_LEFT=${NEW_OS_L}"
+    echo "OVERSCAN_RIGHT=${NEW_OS_R}"
+    echo "OVERSCAN_TOP=${NEW_OS_T}"
+    echo "OVERSCAN_BOTTOM=${NEW_OS_B}"
 } > "${TMP_DIR}/touch-driver.conf"
 SETTINGS_CHANGED=0
 if ! cmp -s "${TMP_DIR}/touch-driver.conf" "$SETTINGS_FILE"; then
@@ -645,6 +785,27 @@ if [ -f "$LABWC_AUTOSTART" ] && ! grep -q "xdg-autostart\|desktop_wake" "$LABWC_
     echo "python3 ${INSTALL_DIR}/desktop_wake.py &" >> "$LABWC_AUTOSTART"
 fi
 
+# Bild im Desktop drehen (Bookworm/Trixie mit fkms)
+ROT_CHANGED=0
+[ "$OLD_ROT" = "$NEW_ROT" ] || ROT_CHANGED=1
+ROTATE_AUTOSTART="/etc/xdg/autostart/touch-rotate.desktop"
+if [ "$NEW_BOOT" -eq 1 ]; then
+    cp "${TMP_DIR}/rotate_screen.sh" "${INSTALL_DIR}/rotate_screen.sh"
+    chmod 755 "${INSTALL_DIR}/rotate_screen.sh"
+    {
+        echo "[Desktop Entry]"
+        echo "Type=Application"
+        echo "Name=Touch Bildschirm-Ausrichtung"
+        echo "Comment=Dreht das Bild gemäß /etc/touch-driver.conf"
+        echo "Exec=${INSTALL_DIR}/rotate_screen.sh"
+        echo "NoDisplay=true"
+    } > "$ROTATE_AUTOSTART"
+    chmod 644 "$ROTATE_AUTOSTART"
+    if [ -f "$LABWC_AUTOSTART" ] && ! grep -q "xdg-autostart\|rotate_screen" "$LABWC_AUTOSTART"; then
+        echo "${INSTALL_DIR}/rotate_screen.sh &" >> "$LABWC_AUTOSTART"
+    fi
+fi
+
 # ============================================================
 # 6. Autostart-Service einrichten
 # ============================================================
@@ -671,7 +832,7 @@ write_version_marker "$INSTALLER_VERSION"
 echo "=== Fertig! ==="
 
 # Neustart nur, wenn er wirklich nötig ist (das Menü fragt danach)
-if [ "$FIRST_INSTALL" -eq 1 ] || [ "$CONFIG_CHANGED" -eq 1 ] || [ "$HELPER_NEW" -eq 1 ]; then
+if [ "$FIRST_INSTALL" -eq 1 ] || [ "$CONFIG_CHANGED" -eq 1 ] || [ "$HELPER_NEW" -eq 1 ] || [ "$ROT_CHANGED" -eq 1 ]; then
     if [ "$FIRST_INSTALL" -eq 1 ] && [ "$NEW_BOOT" -eq 1 ]; then
         echo "Tipp: Für schönere Schrift 'lxappearance' starten und unter"
         echo "Schrift die Kantenglättung deaktivieren."

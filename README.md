@@ -11,8 +11,10 @@ Unterstützt Raspberry Pi OS Buster, Bullseye, Bookworm und Trixie (32 und 64 Bi
 Im Menü gibt es:
 
 - **Schnellinstallation** – Standardwerte: Dimmen nach 60 s, volle Helligkeit 76 %, gedimmt 32 %, Aufhellen auch bei Desktop-/VNC-Aktivität
-- **Benutzerdefiniert** – alle Einstellungen einzeln anpassen
+- **Benutzerdefiniert** – alle Einstellungen einzeln anpassen (Helligkeit, Dimmen, Bildschirm-Ausrichtung 0/90/180/270°, Bildrand)
 - **Update** (wenn schon installiert) – gespeicherte Einstellungen behalten
 
 Die Einstellungen stehen in `/etc/touch-driver.conf` und bleiben bei Updates erhalten.
 Bei einem Update werden in der config.txt nur die Display-Einstellungen erneuert, andere Einträge bleiben erhalten. Vor jeder Änderung wird ein Backup angelegt.
+
+Die Versionsnummer des Projekts steht in `version.xml` – bei jeder Änderung erhöhen, damit der Updater sie meldet.
