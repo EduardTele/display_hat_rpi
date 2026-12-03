@@ -7,7 +7,7 @@
 #  Unterstützt: Buster, Bullseye, Bookworm, Trixie (32 und 64 Bit)
 # ============================================================
 
-INSTALLER_VERSION="3.3.0"   # Ersatzwert - maßgeblich ist version.xml
+INSTALLER_VERSION="3.3.2"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
@@ -621,7 +621,7 @@ MANAGED = ("disable_overscan=", "overscan_left=", "overscan_right=", "overscan_t
 BEGIN = "# >>> display_hat_rpi - automatisch verwaltet, bitte nicht von Hand ändern >>>"
 END = "# <<< display_hat_rpi <<<"
 # Einstellungen, die bei einer Erstinstallation aus der alten config.txt übernommen werden
-KEEP_ON_FIRST_INSTALL = ("disable_splash",)
+KEEP_ON_FIRST_INSTALL = ("disable_splash=", "dtparam=eee=")
 FKMS = "dtoverlay=vc4-fkms-v3d"
 
 try:
@@ -694,7 +694,7 @@ elif any(l.strip().startswith("dpi_output_format=") for l in old):
 else:
     # Erstinstallation: Vorlage ersetzt die Standard-config, bekannte Fremd-Einstellungen bleiben
     mode = "neu"
-    kept = [l for l in old if is_setting(l) and l.strip().split("=")[0] in KEEP_ON_FIRST_INSTALL]
+    kept = [l for l in old if is_setting(l) and l.strip().startswith(KEEP_ON_FIRST_INSTALL)]
     before = []
     after = ([""] + kept) if kept else []
 

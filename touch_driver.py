@@ -18,7 +18,7 @@ except IOError:
     print("FEHLER: touch_driver.py läuft bereits in einer anderen Instanz! Beende dieses Skript.")
     sys.exit(0)
 
-DRIVER_VERSION = "1.4.0"
+DRIVER_VERSION = "1.5.0"
 
 # --- KONFIGURATION ---
 BASE_WIDTH, BASE_HEIGHT = 800, 480 
@@ -40,6 +40,11 @@ MAX_BRIGHTNESS = 0.76   # Volle Helligkeit (76%)
 # Geräte, deren Name einen dieser Texte enthält, wecken die Anzeige NICHT auf.
 # "Universal-Touch-Pro" ist die eigene virtuelle Touch-Eingabe dieses Treibers.
 IGNORE_DEVICE_NAMES = ["Universal-Touch-Pro"]
+# Reine Wecker-Geräte: jedes Ereignis von ihnen weckt die Anzeige auf, auch ein
+# neutrales EV_MSC. Gilt für die hier genannten Namen und automatisch für jedes Gerät,
+# das weder Tasten noch Maus- oder Achsenbewegungen senden kann (z. B. das virtuelle
+# Gerät "Pruefsoftware-Display-Wecker" der Prüfsoftware).
+WAKE_DEVICE_NAMES = ["Pruefsoftware-Display-Wecker"]
 # Analoge Achsen (Joystick, Gamepad-Trigger) zählen erst ab dieser Auslenkung
 # als Eingabe (Anteil des Wertebereichs), damit Rauschen nicht aufweckt.
 AXIS_THRESHOLD = 0.15
@@ -210,6 +215,17 @@ def read_axes(dev):
         pass
     return axes
 
+def is_wake_device(dev):
+    """True für reine Wecker-Geräte (siehe WAKE_DEVICE_NAMES)."""
+    if any(name in dev.name for name in WAKE_DEVICE_NAMES):
+        return True
+    try:
+        caps = dev.capabilities()
+    except Exception:
+        return False
+    return not any(t in caps for t in (e.EV_KEY, e.EV_REL, e.EV_ABS))
+
+
 def is_user_action(ev, axes):
     """Unterscheidet echte Eingaben von technischem Rauschen."""
     if ev.type == e.EV_KEY:
@@ -237,11 +253,13 @@ def usb_input_monitor():
     time.sleep(2)
     devices = {}     # Pfad -> InputDevice
     axes = {}        # Pfad -> Achsen-Infos
+    wakers = set()   # Pfade reiner Wecker-Geräte
     last_scan = 0.0
 
     def drop(path):
         dev = devices.pop(path, None)
         axes.pop(path, None)
+        wakers.discard(path)
         if dev is not None:
             log(f"Eingabegerät entfernt: {dev.name}")
             try:
@@ -268,7 +286,11 @@ def usb_input_monitor():
                         continue
                     devices[path] = dev
                     axes[path] = read_axes(dev)
-                    log(f"Eingabegerät überwacht: {dev.name}")
+                    if is_wake_device(dev):
+                        wakers.add(path)
+                        log(f"Wecker-Gerät überwacht: {dev.name}")
+                    else:
+                        log(f"Eingabegerät überwacht: {dev.name}")
 
             if not devices:
                 time.sleep(1)
@@ -278,7 +300,10 @@ def usb_input_monitor():
             for dev in ready:
                 try:
                     for ev in dev.read():
-                        if is_user_action(ev, axes.get(dev.path, {})):
+                        if dev.path in wakers:
+                            if ev.type != e.EV_SYN:
+                                wake(dev.name)
+                        elif is_user_action(ev, axes.get(dev.path, {})):
                             wake(dev.name)
                 except BlockingIOError:
                     pass
