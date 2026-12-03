@@ -7,7 +7,7 @@
 #  Unterstützt: Buster, Bullseye, Bookworm, Trixie (32 und 64 Bit)
 # ============================================================
 
-INSTALLER_VERSION="3.0.0"
+INSTALLER_VERSION="3.2.0"
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
@@ -62,12 +62,15 @@ if [ -e /dev/tty ] && { true < /dev/tty; } 2>/dev/null; then
     HAS_TTY=1
 fi
 
-# whiptail nur, wenn es Tasten empfangen kann (nicht bei "curl | sudo bash" mit use_pty)
-UI="text"
-if [ "$HAS_TTY" -eq 1 ] && command -v whiptail >/dev/null 2>&1; then
-    if ! { [ "$EUID" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ ! -t 0 ] && sudo_uses_pty; }; then
-        UI="whiptail"
-    fi
+# Alter Aufruf "curl | sudo bash" auf Systemen mit use_pty: das Menü würde keine Tasten
+# annehmen. Statt eines Ersatzmenüs den richtigen Befehl zeigen.
+if [ "$HAS_TTY" -eq 1 ] && [ "$EUID" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ ! -t 0 ] && sudo_uses_pty; then
+    echo ""
+    echo "Bitte den Installer ohne sudo starten (das Skript holt sich die Rechte selbst):"
+    echo ""
+    echo "    curl -sSL ${SELF_URL} | bash"
+    echo ""
+    exit 1
 fi
 
 # Eigene Datei für den Root-Teil
@@ -78,7 +81,7 @@ if [ -f "$0" ] && head -n 3 "$0" 2>/dev/null | grep -q "BT DPI-Touchscreen"; the
     SELF_FILE="$(readlink -f "$0")"
 else
     SELF_FILE="${WORK}/install.sh"
-    if ! curl -fsSL "$SELF_URL" -o "$SELF_FILE"; then
+    if ! curl -fsSL "${SELF_URL}?nocache=$(date +%s%N)" -o "$SELF_FILE"; then
         echo "FEHLER: Keine Verbindung zu GitHub. Ist der Pi online?"
         exit 1
     fi
@@ -92,6 +95,20 @@ else
     if ! sudo -n true 2>/dev/null; then
         echo "Für die Installation werden Administratorrechte benötigt."
         sudo -v < /dev/tty || { echo "FEHLER: Keine sudo-Rechte."; exit 1; }
+    fi
+fi
+
+# Bedienoberfläche: dialog (auch per Maus/Touch bedienbar), sonst whiptail
+if [ "$HAS_TTY" -eq 1 ] && ! command -v dialog >/dev/null 2>&1; then
+    echo "Menü wird vorbereitet ..."
+    "${AS_ROOT[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dialog < /dev/null > /dev/null 2>&1 || true
+fi
+UI="text"
+if [ "$HAS_TTY" -eq 1 ]; then
+    if command -v dialog >/dev/null 2>&1; then
+        UI="dialog"
+    elif command -v whiptail >/dev/null 2>&1; then
+        UI="whiptail"
     fi
 fi
 
@@ -120,41 +137,65 @@ summary() {
     fi
 }
 
-# ---------- Eingabe-Bausteine (whiptail oder Text) ----------
+# ---------- Eingabe-Bausteine (dialog, whiptail oder Text) ----------
 TITLE="Touchscreen-Installer v${INSTALLER_VERSION}"
 MENU_DEFAULT=""    # Eintrag, auf dem die Markierung stehen soll
 
-ui_menu() {   # ui_menu "Text" tag1 item1 tag2 item2 ...  -> gewählter tag
-    local text="$1"; shift
-    if [ "$UI" = "whiptail" ]; then
-        local def=()
-        [ -n "$MENU_DEFAULT" ] && def=(--default-item "$MENU_DEFAULT")
-        whiptail --title "$TITLE" --ok-button "Auswählen" --cancel-button "Zurück" "${def[@]}" \
-            --menu "$text" 22 76 10 "$@" 3>&1 1>&2 2>&3 < /dev/tty || echo "0"
-    else
-        {
-            echo ""
-            echo "=== ${TITLE} ==="
-            echo -e "$text"
-            echo ""
-            while [ $# -gt 0 ]; do printf "  %s) %s\n" "$1" "$2"; shift 2; done
-            echo ""
-        } > /dev/tty
-        local c
-        read -r -p "Auswahl: " c < /dev/tty 2>/dev/tty || c="0"
-        echo "$c" | tr '[:lower:]' '[:upper:]'
-    fi
+ui_menu() {   # ui_menu "Text" "Zurück-Beschriftung" tag1 item1 tag2 item2 ...  -> gewählter tag
+    local text="$1" back="$2"; shift 2
+    local def=()
+    [ -n "$MENU_DEFAULT" ] && def=(--default-item "$MENU_DEFAULT")
+    case "$UI" in
+        dialog)
+            dialog --title "$TITLE" --ok-label "Auswählen" --cancel-label "$back" "${def[@]}" \
+                --menu "$text" 22 76 10 "$@" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
+        whiptail)
+            whiptail --title "$TITLE" --ok-button "Auswählen" --cancel-button "$back" "${def[@]}" \
+                --menu "$text" 22 76 10 "$@" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
+        *)
+            {
+                echo ""
+                echo "=== ${TITLE} ==="
+                echo -e "$text"
+                echo ""
+                while [ $# -gt 0 ]; do printf "  %s) %s\n" "$1" "$2"; shift 2; done
+                echo ""
+            } > /dev/tty
+            local c
+            read -r -p "Auswahl: " c < /dev/tty 2>/dev/tty || c="0"
+            echo "$c" | tr '[:lower:]' '[:upper:]' ;;
+    esac
 }
 
-ui_number() {  # ui_number "Frage" AKTUELL MIN MAX -> Zahl
+ui_message() {
+    case "$UI" in
+        dialog)   dialog --title "$TITLE" --msgbox "$1" 10 70 < /dev/tty > /dev/tty 2>&1 ;;
+        whiptail) whiptail --title "$TITLE" --msgbox "$1" 10 70 < /dev/tty > /dev/tty 2>&1 ;;
+        *)        echo "  $1" > /dev/tty ;;
+    esac
+}
+
+ui_yesno() {   # 0 = Ja, 1 = Nein
+    case "$UI" in
+        dialog)   dialog --title "$TITLE" --yes-label "Ja" --no-label "Nein" --yesno "$1" 9 64 < /dev/tty > /dev/tty 2>&1 ;;
+        whiptail) whiptail --title "$TITLE" --yes-button "Ja" --no-button "Nein" --yesno "$1" 9 64 < /dev/tty > /dev/tty 2>&1 ;;
+        *)        local a; read -r -p "$1 [J/n] " a < /dev/tty 2>/dev/tty || a="j"; [[ ! "$a" =~ ^[nN] ]] ;;
+    esac
+}
+
+ui_number() {  # ui_number "Frage" AKTUELL MIN MAX -> Zahl (Eingabe über Tastatur)
     local q="$1" cur="$2" min="$3" max="$4" a
     while true; do
-        if [ "$UI" = "whiptail" ]; then
-            a="$(whiptail --title "$TITLE" --inputbox "$q\n\nErlaubt: ${min} bis ${max}" 12 70 "$cur" 3>&1 1>&2 2>&3 < /dev/tty)" || { echo "$cur"; return; }
-        else
-            read -r -p "$q (${min}-${max}) [${cur}]: " a < /dev/tty 2>/dev/tty || a=""
-            [ -z "$a" ] && { echo "$cur"; return; }
-        fi
+        case "$UI" in
+            dialog)
+                a="$(dialog --title "$TITLE" --ok-label "OK" --cancel-label "Zurück" \
+                    --inputbox "$q\n\nErlaubt: ${min} bis ${max}" 12 70 "$cur" 3>&1 1>&2 2>&3 < /dev/tty)" || { echo "$cur"; return; } ;;
+            whiptail)
+                a="$(whiptail --title "$TITLE" --inputbox "$q\n\nErlaubt: ${min} bis ${max}" 12 70 "$cur" 3>&1 1>&2 2>&3 < /dev/tty)" || { echo "$cur"; return; } ;;
+            *)
+                read -r -p "$q (${min}-${max}) [${cur}]: " a < /dev/tty 2>/dev/tty || a=""
+                [ -z "$a" ] && { echo "$cur"; return; } ;;
+        esac
         if [[ "$a" =~ ^[0-9]+$ ]] && [ "$a" -ge "$min" ] && [ "$a" -le "$max" ]; then
             echo "$a"; return
         fi
@@ -162,12 +203,29 @@ ui_number() {  # ui_number "Frage" AKTUELL MIN MAX -> Zahl
     done
 }
 
-ui_message() {
-    if [ "$UI" = "whiptail" ]; then
-        whiptail --title "$TITLE" --msgbox "$1" 10 70 < /dev/tty > /dev/tty 2>&1
-    else
-        echo "  $1" > /dev/tty
-    fi
+# Zahl aus einer Liste antippen; "Eigener Wert" öffnet ein Eingabefeld
+ui_pick() {    # ui_pick "Frage" AKTUELL EINHEIT MIN MAX wert1 wert2 ...
+    local q="$1" cur="$2" unit="$3" min="$4" max="$5"; shift 5
+    local items=() v found=0
+    for v in "$@"; do
+        [ "$v" -lt "$min" ] || [ "$v" -gt "$max" ] && continue
+        if [ "$v" = "$cur" ]; then
+            items+=("$v" "${v} ${unit}   (aktuell)"); found=1
+        else
+            items+=("$v" "${v} ${unit}")
+        fi
+    done
+    [ "$found" -eq 0 ] && items=("$cur" "${cur} ${unit}   (aktuell)" "${items[@]}")
+    items+=("E" "Eigener Wert ...")
+    local saved_default="$MENU_DEFAULT" c
+    MENU_DEFAULT="$cur"
+    c="$(ui_menu "$q" "Zurück" "${items[@]}")"
+    MENU_DEFAULT="$saved_default"
+    case "$c" in
+        E) ui_number "$q" "$cur" "$min" "$max" ;;
+        0|"") echo "$cur" ;;
+        *)  if [[ "$c" =~ ^[0-9]+$ ]]; then echo "$c"; else echo "$cur"; fi ;;
+    esac
 }
 
 # ---------- Benutzerdefiniert ----------
@@ -177,7 +235,7 @@ custom_menu() {
     while true; do
         local na=""
         [ "$S_DIM" = "1" ] || na="  (Dimmen aus)"
-        c="$(ui_menu "Einstellungen anpassen - Eintrag wählen zum Ändern.\n\n$(summary)" \
+        c="$(ui_menu "Einstellungen anpassen - Eintrag antippen zum Ändern.\n\n$(summary)" "Zurück" \
             "1" "$(printf '%-30s %s' 'Automatisch dimmen' "$(onoff "$S_DIM")")" \
             "2" "$(printf '%-30s %s' 'Dimmen nach' "${S_TIMEOUT} Sekunden${na}")" \
             "3" "$(printf '%-30s %s' 'Volle Helligkeit' "${S_MAX} %")" \
@@ -189,26 +247,34 @@ custom_menu() {
         MENU_DEFAULT="$c"
         case "$c" in
             1) [ "$S_DIM" = "1" ] && S_DIM=0 || S_DIM=1 ;;
-            2) S_TIMEOUT="$(ui_number "Nach wie vielen Sekunden ohne Eingabe soll gedimmt werden?" "$S_TIMEOUT" 5 86400)" ;;
-            3) S_MAX="$(ui_number "Volle Helligkeit in Prozent:" "$S_MAX" 5 100)"
+            2) S_TIMEOUT="$(ui_pick "Nach wie vielen Sekunden ohne Eingabe soll gedimmt werden?" \
+                   "$S_TIMEOUT" "Sekunden" 5 86400 15 30 60 120 180 300 600 1800 3600)" ;;
+            3) S_MAX="$(ui_pick "Volle Helligkeit:" "$S_MAX" "%" 5 100 100 90 80 76 70 60 50 40)"
                if [ "$S_DIMB" -gt "$S_MAX" ]; then
                    S_DIMB="$S_MAX"
                    ui_message "Die gedimmte Helligkeit wurde auf ${S_MAX} % gesenkt, damit sie nicht heller als die volle Helligkeit ist."
                fi ;;
-            4) local v
-               v="$(ui_number "Gedimmte Helligkeit in Prozent (höchstens so hell wie die volle Helligkeit, ${S_MAX} %):" "$S_DIMB" 0 "$S_MAX")"
-               S_DIMB="$v" ;;
+            4) S_DIMB="$(ui_pick "Gedimmte Helligkeit (höchstens ${S_MAX} %):" "$S_DIMB" "%" 0 "$S_MAX" \
+                   60 50 40 32 25 20 10 5 0)" ;;
             5) [ "$S_DESKTOP" = "1" ] && S_DESKTOP=0 || S_DESKTOP=1 ;;
-            6) load_defaults; ui_message "Standardwerte wiederhergestellt: $(summary)" ;;
+            6) load_defaults; ui_message "Standardwerte wiederhergestellt:\n$(summary)" ;;
             I) MENU_DEFAULT=""; return 0 ;;
             0|"") MENU_DEFAULT=""; return 1 ;;
         esac
     done
 }
 
+term_size() {
+    local sz
+    sz="$(stty size < /dev/tty 2>/dev/null)"
+    TERM_ROWS="${sz%% *}"; TERM_COLS="${sz##* }"
+    [[ "$TERM_ROWS" =~ ^[0-9]+$ ]] || TERM_ROWS=24
+    [[ "$TERM_COLS" =~ ^[0-9]+$ ]] || TERM_COLS=80
+}
+
 # ---------- Installation starten ----------
 run_install() {
-    local conf="${WORK}/settings.conf"
+    local conf="${WORK}/settings.conf" rc
     {
         echo "DIM_ENABLED=${S_DIM}"
         echo "DIM_TIMEOUT=${S_TIMEOUT}"
@@ -217,23 +283,37 @@ run_install() {
         echo "DESKTOP_WAKE=${S_DESKTOP}"
     } > "$conf"
     chmod 644 "$conf"
-    [ "$UI" = "whiptail" ] && clear
-    "${AS_ROOT[@]}" bash "$SELF_FILE" --install "$conf" "$WORK" < /dev/null
-    local rc=$?
-    echo ""
+    if [ "$UI" = "dialog" ]; then
+        # Ausgabe in einem Fenster mit OK-Knopf (antippbar)
+        term_size
+        { "${AS_ROOT[@]}" bash "$SELF_FILE" --install "$conf" "$WORK" < /dev/null; echo "$?" > "${WORK}/.rc"; } 2>&1 \
+            | dialog --input-fd 3 --title "Installation" --ok-label "OK" \
+                --programbox "$(( TERM_ROWS - 2 ))" "$(( TERM_COLS - 4 ))" 3< /dev/tty 2>/dev/null
+        rc="$(cat "${WORK}/.rc" 2>/dev/null || echo 1)"
+    else
+        [ "$UI" = "whiptail" ] && clear
+        "${AS_ROOT[@]}" bash "$SELF_FILE" --install "$conf" "$WORK" < /dev/null
+        rc=$?
+        echo ""
+    fi
     if [ "$rc" -ne 0 ]; then
-        echo "Die Installation ist mit einem Fehler abgebrochen (siehe Meldungen oben)."
+        ui_message "Die Installation ist mit einem Fehler abgebrochen.\nBitte die Meldungen prüfen und erneut versuchen."
+        [ "$UI" = "dialog" ] && clear
+        echo "Installation fehlgeschlagen (Code $rc)."
         return "$rc"
     fi
     if [ -f "${WORK}/reboot" ]; then
-        local a="j"
-        if [ "$HAS_TTY" -eq 1 ]; then
-            read -r -p "Jetzt neu starten? [J/n] " a < /dev/tty 2>/dev/tty || a="j"
+        if [ "$HAS_TTY" -eq 0 ] || ui_yesno "Installation abgeschlossen.\n\nDie Änderungen werden erst nach einem Neustart aktiv.\nJetzt neu starten?"; then
+            [ "$UI" = "dialog" ] && clear
+            echo "Starte neu..."
+            "${AS_ROOT[@]}" reboot
+        else
+            [ "$UI" = "dialog" ] && clear
+            echo "Bitte später manuell neu starten: sudo reboot"
         fi
-        case "$a" in
-            n|N) echo "Bitte später manuell neu starten: sudo reboot" ;;
-            *)   echo "Starte neu..."; "${AS_ROOT[@]}" reboot ;;
-        esac
+    else
+        [ "$UI" = "dialog" ] && ui_message "Installation abgeschlossen.\nEin Neustart ist nicht nötig." && clear
+        echo "Installation abgeschlossen."
     fi
     return 0
 }
@@ -248,7 +328,7 @@ fi
 while true; do
     if [ "$HAS_SAVED" -eq 1 ]; then
         load_saved
-        CHOICE="$(ui_menu "System: ${PRETTY_NAME}\nInstalliert, aktuelle Einstellungen:\n$(summary)" \
+        CHOICE="$(ui_menu "System: ${PRETTY_NAME}\nInstalliert, aktuelle Einstellungen:\n$(summary)" "Beenden" \
             "1" "Update - gespeicherte Einstellungen behalten" \
             "2" "Schnellinstallation - Standardwerte (60 s, ${DEF_MAX} % / ${DEF_DIMB} %, alles an)" \
             "3" "Benutzerdefiniert - Einstellungen anpassen" \
@@ -257,18 +337,18 @@ while true; do
             1) run_install; exit $? ;;
             2) load_defaults; run_install; exit $? ;;
             3) custom_menu && { run_install; exit $?; } ;;
-            *) echo "Beendet, nichts geändert."; exit 0 ;;
+            *) clear; echo "Beendet, nichts geändert."; exit 0 ;;
         esac
     else
         load_defaults
-        CHOICE="$(ui_menu "System: ${PRETTY_NAME}\n\nWie soll installiert werden?" \
+        CHOICE="$(ui_menu "System: ${PRETTY_NAME}\n\nWie soll installiert werden?" "Beenden" \
             "1" "Schnellinstallation - Standardwerte (60 s, ${DEF_MAX} % / ${DEF_DIMB} %, alles an)" \
             "2" "Benutzerdefiniert - Einstellungen anpassen" \
             "0" "Beenden")"
         case "$CHOICE" in
             1) run_install; exit $? ;;
             2) custom_menu && { run_install; exit $?; } ;;
-            *) echo "Beendet, nichts geändert."; exit 0 ;;
+            *) clear; echo "Beendet, nichts geändert."; exit 0 ;;
         esac
     fi
 done
@@ -421,7 +501,7 @@ done
 # ============================================================
 info "[3/6] Lade Dateien von GitHub..."
 for f in config.txt touch_driver.py touch.service desktop_wake.py; do
-    curl -fsSL "${RAW}/${f}" -o "${TMP_DIR}/${f}"
+    curl -fsSL "${RAW}/${f}?nocache=$(date +%s%N)" -o "${TMP_DIR}/${f}"
     sed -i 's/\r$//' "${TMP_DIR}/${f}"
 done
 
@@ -578,6 +658,16 @@ fi
 systemctl enable touch.service >/dev/null 2>&1 || systemctl enable touch.service
 
 echo ""
+# Installierte Version für den Updater hinterlegen
+write_version_marker() {
+    local d="/var/lib/ewp-updater/versions"
+    mkdir -p "$d" 2>/dev/null || return 0
+    chmod 755 /var/lib/ewp-updater "$d" 2>/dev/null
+    echo "$1" > "${d}/${GITHUB_USER}_${REPO}" 2>/dev/null && chmod 644 "${d}/${GITHUB_USER}_${REPO}"
+    return 0
+}
+write_version_marker "$INSTALLER_VERSION"
+
 echo "=== Fertig! ==="
 
 # Neustart nur, wenn er wirklich nötig ist (das Menü fragt danach)
