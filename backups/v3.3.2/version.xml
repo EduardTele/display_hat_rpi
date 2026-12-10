@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Versionsnummer dieses Projekts. Bei jeder Änderung erhöhen, damit der Updater sie meldet. -->
+<project>
+  <name>display_hat_rpi</name>
+  <version>3.3.2</version>
+</project>

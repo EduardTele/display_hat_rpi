@@ -7,7 +7,7 @@
 #  Unterstützt: Buster, Bullseye, Bookworm, Trixie (32 und 64 Bit)
 # ============================================================
 
-INSTALLER_VERSION="3.3.2"   # Ersatzwert - maßgeblich ist version.xml
+INSTALLER_VERSION="3.4.0"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
@@ -46,6 +46,26 @@ read_setting() {   # read_setting DATEI KEY STANDARD
     echo "${v:-$3}"
 }
 
+# GitHub-Zugangsschlüssel für private Repos. Der Updater übergibt ihn als EWP_GITHUB_TOKEN.
+# Sonst: gespeicherter Schlüssel des Benutzers, bei der Installation mit Root-Rechten (sudo
+# verwirft die Umgebung) die Datei im Arbeitsordner. Ohne Schlüssel läuft alles wie bisher.
+if [ -z "${EWP_GITHUB_TOKEN:-}" ] && [ -r "${HOME:-/nonexistent}/.config/ewp-updater/github.key" ]; then
+    EWP_GITHUB_TOKEN="$(head -n 1 "${HOME}/.config/ewp-updater/github.key" | tr -cd 'A-Za-z0-9_')"
+fi
+if [ -z "${EWP_GITHUB_TOKEN:-}" ] && [ "$MODE" = "--install" ] && [ -n "${3:-}" ] && [ -r "${3}/.gh_token" ]; then
+    EWP_GITHUB_TOKEN="$(head -n 1 "${3}/.gh_token" | tr -cd 'A-Za-z0-9_')"
+fi
+
+# curl für Dateien aus diesem Repo: Schlüssel (falls vorhanden) als Header über stdin,
+# damit er nicht in der Prozessliste steht
+gh_curl() {
+    if [ -n "${EWP_GITHUB_TOKEN:-}" ]; then
+        printf 'header = "Authorization: token %s"\n' "$EWP_GITHUB_TOKEN" | curl -K - "$@"
+    else
+        curl "$@"
+    fi
+}
+
 if [ "$MODE" != "--install" ]; then
 # ============================================================
 # MENÜ
@@ -80,11 +100,15 @@ fi
 WORK="$(mktemp -d /tmp/touch-setup.XXXXXX)"
 chmod 755 "$WORK"
 trap 'rm -rf "$WORK"' EXIT
+# Schlüssel für die Installation mit Root-Rechten bereitlegen (nur für den Besitzer lesbar)
+if [ -n "${EWP_GITHUB_TOKEN:-}" ]; then
+    ( umask 077; printf '%s\n' "$EWP_GITHUB_TOKEN" > "${WORK}/.gh_token" )
+fi
 if [ -f "$0" ] && head -n 3 "$0" 2>/dev/null | grep -q "BT DPI-Touchscreen"; then
     SELF_FILE="$(readlink -f "$0")"
 else
     SELF_FILE="${WORK}/install.sh"
-    if ! curl -fsSL "${SELF_URL}?nocache=$(date +%s%N)" -o "$SELF_FILE"; then
+    if ! gh_curl -fsSL "${SELF_URL}?nocache=$(date +%s%N)" -o "$SELF_FILE"; then
         echo "FEHLER: Keine Verbindung zu GitHub. Ist der Pi online?"
         exit 1
     fi
@@ -92,7 +116,7 @@ else
 fi
 
 # Maßgebliche Versionsnummer steht in version.xml im Repo
-REPO_VERSION="$(curl -fsSL "${RAW}/version.xml?nocache=$(date +%s%N)" 2>/dev/null \
+REPO_VERSION="$(gh_curl -fsSL "${RAW}/version.xml?nocache=$(date +%s%N)" 2>/dev/null \
     | sed -n 's:.*<version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</version>.*:\1:p' | head -n 1)"
 [ -n "$REPO_VERSION" ] && INSTALLER_VERSION="$REPO_VERSION"
 echo "$INSTALLER_VERSION" > "${WORK}/repo_version"
@@ -507,7 +531,7 @@ fi
 echo ""
 
 # --- Internet prüfen ---
-if ! curl -fsS --max-time 15 -o /dev/null "${RAW}/install.sh"; then
+if ! gh_curl -fsS --max-time 15 -o /dev/null "${RAW}/install.sh"; then
     echo "FEHLER: Keine Verbindung zu GitHub. Ist der Pi online?"
     exit 1
 fi
@@ -597,7 +621,7 @@ done
 # ============================================================
 info "[3/6] Lade Dateien von GitHub..."
 for f in config.txt touch_driver.py touch.service desktop_wake.py rotate_screen.sh; do
-    curl -fsSL "${RAW}/${f}?nocache=$(date +%s%N)" -o "${TMP_DIR}/${f}"
+    gh_curl -fsSL "${RAW}/${f}?nocache=$(date +%s%N)" -o "${TMP_DIR}/${f}"
     sed -i 's/\r$//' "${TMP_DIR}/${f}"
 done
 
