@@ -28,7 +28,8 @@ Im Menü gibt es:
 - **Update** (wenn schon installiert) – gespeicherte Einstellungen behalten
 
 Auf dem Desktop liegt nach der Installation die Verknüpfung **Display Konfigurieren** – sie öffnet
-dasselbe Fenster (Übernehmen installiert die Einstellungen, Internet nötig).
+dasselbe Fenster. „Übernehmen“ ändert dort nur die Einstellungen und funktioniert **ohne Internet**
+(es werden die bei der Installation abgelegten Dateien in `/opt/touch-driver/files` genutzt).
 
 Die Einstellungen stehen in `/etc/touch-driver.conf` und bleiben bei Updates erhalten.
 Bei einem Update werden in der config.txt nur die Display-Einstellungen erneuert, andere Einträge bleiben erhalten. Vor jeder Änderung wird ein Backup angelegt.

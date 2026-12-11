@@ -6,8 +6,9 @@
   (setzt alles davon auf die Werte der Schnellinstallation).
 - Desktop-Verknüpfung **„Display Konfigurieren“** mit eigenem Symbol wird automatisch angelegt und
   öffnet das Einstellungsfenster (`/opt/touch-driver/display_konfigurieren.sh` → `install.sh --gui`).
-  Dafür liegen `install.sh`, `display_settings.py` und das Symbol jetzt in `/opt/touch-driver`;
-  `python3-tk` wird mitinstalliert.
+  „Übernehmen“ ändert dort **nur die Einstellungen und funktioniert ohne Internet** (`--apply`):
+  kein apt, kein Download, keine neue Version – genutzt werden die bei der letzten Installation
+  abgelegten Dateien in `/opt/touch-driver/files`. `python3-tk` wird bei der Installation mitinstalliert.
 - „Bildrand auf 0“: die Einstellung nach dem Neustart startet über dieselbe Verknüpfung.
 
 ## 3.5.0 – 11.12.2026
