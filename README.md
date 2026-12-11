@@ -27,6 +27,9 @@ Im Menü gibt es:
   - Ohne Desktop (z. B. über SSH) gibt es wie bisher das Textmenü.
 - **Update** (wenn schon installiert) – gespeicherte Einstellungen behalten
 
+Bei der **Erstinstallation** ist der Bildrand immer 0; nach dem Neustart öffnet sich einmalig
+„Display Konfigurieren“ zum Einstellen (bei Updates nicht).
+
 Auf dem Desktop liegt nach der Installation die Verknüpfung **Display Konfigurieren** – sie öffnet
 dasselbe Fenster. „Übernehmen“ ändert dort nur die Einstellungen und funktioniert **ohne Internet**
 (es werden die bei der Installation abgelegten Dateien in `/opt/touch-driver/files` genutzt).

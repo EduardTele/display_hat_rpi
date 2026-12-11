@@ -7,7 +7,7 @@
 #  Unterstützt: Buster, Bullseye, Bookworm, Trixie (32 und 64 Bit)
 # ============================================================
 
-INSTALLER_VERSION="3.6.0"   # Ersatzwert - maßgeblich ist version.xml
+INSTALLER_VERSION="3.6.1"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
@@ -692,6 +692,12 @@ else
     FIRST_INSTALL=1
 fi
 
+# Erstinstallation: Bildrand immer 0 - nach dem Neustart öffnet sich einmalig "Display Konfigurieren",
+# dort wird der Rand dann passend zum Bildschirm eingestellt (nicht bei Updates)
+if [ "$FIRST_INSTALL" -eq 1 ]; then
+    NEW_OS=0; NEW_OS_L=0; NEW_OS_R=0; NEW_OS_T=0; NEW_OS_B=0
+fi
+
 echo "System:      ${PRETTY_NAME}"
 echo "Codename:    ${CODENAME} (${ARCH})"
 echo "Config:      ${CONFIG}"
@@ -1157,6 +1163,23 @@ if [ -n "$DESK_DIR" ] && [ -d "$DESK_DIR" ]; then
     echo "    Verknüpfung \"Display Konfigurieren\" auf dem Desktop: ${LAUNCHER}"
 else
     echo "    Kein Desktop-Ordner gefunden - keine Verknüpfung angelegt."
+fi
+
+# Erstinstallation: nach dem Neustart einmalig "Display Konfigurieren" öffnen
+# (der Eintrag löscht sich beim Start selbst, siehe display_konfigurieren.sh --once)
+if [ "$FIRST_INSTALL" -eq 1 ] && [ -n "$DESK_USER" ] && [ -d "$DESK_HOME" ]; then
+    ONCE_AUTO="${DESK_HOME}/.config/autostart/touch-display-rand-once.desktop"
+    runuser -u "$DESK_USER" -- mkdir -p "$(dirname "$ONCE_AUTO")"
+    {
+        echo "[Desktop Entry]"
+        echo "Type=Application"
+        echo "Name=Display-Bildrand einstellen (einmalig)"
+        echo "Exec=${INSTALL_DIR}/display_konfigurieren.sh --once"
+        echo "Terminal=false"
+        echo "NoDisplay=true"
+    } > "$ONCE_AUTO"
+    chown "${DESK_USER}:" "$ONCE_AUTO"
+    echo "    Bildrand ist 0. Nach dem Neustart öffnet sich einmalig \"Display Konfigurieren\" zum Einstellen."
 fi
 
 # ============================================================

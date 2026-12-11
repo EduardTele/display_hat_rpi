@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.6.1 – 11.12.2026
+- Erstinstallation: Bildrand immer 0 (egal was gewählt wurde). Nach dem Neustart öffnet sich einmalig
+  „Display Konfigurieren“, dort den Rand passend zum Bildschirm einstellen. Bei Updates bleibt der
+  gespeicherte Rand und es öffnet sich nichts.
+
 ## 3.6.0 – 11.12.2026
 - Einstellungsfenster: nur noch die Reiter Bildrand | Dimmen | Drehen. Unter „Dimmen“ liegen
   Dimmen an/aus, Dimmen nach, volle und gedimmte Helligkeit (Live-Vorschau) und „Standard“
