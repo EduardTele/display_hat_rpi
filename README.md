@@ -17,6 +17,8 @@ Im Menü gibt es:
     - **Bildrand:** roter Rahmen mit **+ / −** an jeder Seite (+ = Rand größer). Den Rahmen an die
       Kanten des sichtbaren Bildes schieben. Wird der Rand kleiner als jetzt, bleibt die Linie am
       Bildschirmrand (gelb gestrichelt, „nach Neustart sichtbar“). Wirksam nach dem nächsten Neustart.
+      Buster/Bullseye: `overscan_*` in der config.txt. Bookworm/Trixie: `video=…,margin_…` in der
+      `cmdline.txt` (dort wirkt `overscan_*` nicht auf den Desktop).
     - **Helligkeit:** Schieberegler für volle und gedimmte Helligkeit mit **Live-Vorschau** (nur wenn
       der Touch-Treiber schon läuft, also beim Update; beim Einstellen von „Gedimmt“ geht die Anzeige
       nach 3 s wieder auf volle Helligkeit).

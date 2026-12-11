@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.4.1 – 11.12.2026
+- Bookworm/Trixie: Bildrand wirkt jetzt. Mit `vc4-fkms-v3d` liest die Firmware `overscan_*` zwar,
+  der Desktop ignoriert es aber. Der Bildrand wird dort über den Grafiktreiber gesetzt:
+  `video=DSI-1:800x480,margin_left=…,margin_right=…,margin_top=…,margin_bottom=…` in
+  `cmdline.txt` (Backup vor jeder Änderung); in der config.txt steht dann `disable_overscan=1`.
+  Buster/Bullseye unverändert über `overscan_*` in der config.txt.
+- Einstellungsfenster: „Bisher“ ist der seit dem Start wirklich aktive Rand (Trixie aus
+  `/proc/cmdline`, Buster aus `vcgencmd get_config`), nicht nur der gespeicherte Wert.
+
 ## 3.4.0 – 11.12.2026
 - „Benutzerdefiniert“ grafisch (`display_settings.py`), wenn der Installer auf dem Desktop läuft:
   - Bildrand mit Rahmen und + / − je Seite (Overscan in der config.txt, wirksam nach dem Neustart)

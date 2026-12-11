@@ -7,7 +7,7 @@
 #  Unterstützt: Buster, Bullseye, Bookworm, Trixie (32 und 64 Bit)
 # ============================================================
 
-INSTALLER_VERSION="3.4.0"   # Ersatzwert - maßgeblich ist version.xml
+INSTALLER_VERSION="3.4.1"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
@@ -373,10 +373,42 @@ panel_size() {   # Breite und Höhe des Panels aus hdmi_timings der config.txt
     PANEL_W="${1:-800}"; PANEL_H="${6:-480}"
 }
 
+current_overscan() {   # Bildrand, der seit dem Start wirklich aktiv ist -> CUR_OS, CUR_L/R/T/B
+    local v
+    CUR_OS=0; CUR_L=0; CUR_R=0; CUR_T=0; CUR_B=0
+    if [ -f /boot/firmware/config.txt ]; then
+        # Bookworm/Trixie: margins aus der Kernel-Befehlszeile
+        v="$(tr ' ' '\n' < /proc/cmdline | grep -m 1 '^video=.*margin_')"
+        [ -n "$v" ] || return 0
+        CUR_L="$(echo "$v" | sed -n 's/.*margin_left=\([0-9]*\).*/\1/p')"
+        CUR_R="$(echo "$v" | sed -n 's/.*margin_right=\([0-9]*\).*/\1/p')"
+        CUR_T="$(echo "$v" | sed -n 's/.*margin_top=\([0-9]*\).*/\1/p')"
+        CUR_B="$(echo "$v" | sed -n 's/.*margin_bottom=\([0-9]*\).*/\1/p')"
+    elif command -v vcgencmd >/dev/null 2>&1 && vcgencmd get_config disable_overscan >/dev/null 2>&1; then
+        # Buster/Bullseye: was die Firmware beim Start gelesen hat
+        [ "$(vcgencmd get_config disable_overscan | cut -d= -f2)" = "1" ] && return 0
+        CUR_L="$(vcgencmd get_config overscan_left | cut -d= -f2)"
+        CUR_R="$(vcgencmd get_config overscan_right | cut -d= -f2)"
+        CUR_T="$(vcgencmd get_config overscan_top | cut -d= -f2)"
+        CUR_B="$(vcgencmd get_config overscan_bottom | cut -d= -f2)"
+    else
+        [ "$(read_setting "$SETTINGS_FILE" OVERSCAN 0)" = "1" ] || return 0
+        CUR_L="$(read_setting "$SETTINGS_FILE" OVERSCAN_LEFT 0)"
+        CUR_R="$(read_setting "$SETTINGS_FILE" OVERSCAN_RIGHT 0)"
+        CUR_T="$(read_setting "$SETTINGS_FILE" OVERSCAN_TOP 0)"
+        CUR_B="$(read_setting "$SETTINGS_FILE" OVERSCAN_BOTTOM 0)"
+    fi
+    for v in CUR_L CUR_R CUR_T CUR_B; do
+        [[ "${!v}" =~ ^[0-9]+$ ]] || printf -v "$v" '%s' 0
+    done
+    CUR_OS=1
+}
+
 custom_gui() {   # 0 = übernehmen, 1 = abgebrochen, 2 = grafisch nicht möglich
     local in="${WORK}/gui_in.conf" out="${WORK}/gui_out.conf" rc installed=0
     gui_prepare || return 2
     panel_size
+    current_overscan
     [ "$HAS_SAVED" -eq 1 ] && [ -f "${INSTALL_DIR}/touch_driver.py" ] && installed=1
     {
         echo "DIM_ENABLED=${S_DIM}"
@@ -386,11 +418,11 @@ custom_gui() {   # 0 = übernehmen, 1 = abgebrochen, 2 = grafisch nicht möglich
         echo "DESKTOP_WAKE=${S_DESKTOP}"
         echo "ROTATION=${S_ROT}"
         echo "CURRENT_ROTATION=$(read_setting "$SETTINGS_FILE" ROTATION 0)"
-        echo "OVERSCAN=$(read_setting "$SETTINGS_FILE" OVERSCAN 0)"
-        echo "OVERSCAN_LEFT=$(read_setting "$SETTINGS_FILE" OVERSCAN_LEFT 0)"
-        echo "OVERSCAN_RIGHT=$(read_setting "$SETTINGS_FILE" OVERSCAN_RIGHT 0)"
-        echo "OVERSCAN_TOP=$(read_setting "$SETTINGS_FILE" OVERSCAN_TOP 0)"
-        echo "OVERSCAN_BOTTOM=$(read_setting "$SETTINGS_FILE" OVERSCAN_BOTTOM 0)"
+        echo "OVERSCAN=${CUR_OS}"
+        echo "OVERSCAN_LEFT=${CUR_L}"
+        echo "OVERSCAN_RIGHT=${CUR_R}"
+        echo "OVERSCAN_TOP=${CUR_T}"
+        echo "OVERSCAN_BOTTOM=${CUR_B}"
         echo "PANEL_W=${PANEL_W}"
         echo "PANEL_H=${PANEL_H}"
         echo "INSTALLED=${installed}"
@@ -735,7 +767,12 @@ def managed(line):
 # Bildrand an der Stelle der bisherigen Overscan-Zeilen einsetzen
 pos = next((i for i, l in enumerate(tpl) if managed(l)), None)
 tpl = [l for l in tpl if not managed(l)]
-if use_os:
+if new_boot:
+    # Bookworm/Trixie (fkms): die Firmware-Overscan-Werte wirken dort nicht auf den Desktop.
+    # Der Bildrand steht in cmdline.txt (video=...,margin_*), siehe Installer.
+    os_lines = ["# Bildrand: auf Bookworm/Trixie in cmdline.txt (video=...,margin_...)",
+                "disable_overscan=1"]
+elif use_os:
     os_lines = ["disable_overscan=0", "overscan_left=" + os_l, "overscan_right=" + os_r,
                 "overscan_top=" + os_t, "overscan_bottom=" + os_b]
 else:
@@ -814,6 +851,50 @@ if ! cmp -s "$CONFIG" "${TMP_DIR}/config.new"; then
     echo "    Geändert. Backup der alten Config: ${BACKUP}"
 else
     echo "    Keine Änderung nötig."
+fi
+
+# Bookworm/Trixie: Bildrand über den Grafiktreiber (fkms "margins") in cmdline.txt.
+# overscan_* in der config.txt liest dort zwar die Firmware, der Desktop ignoriert es aber.
+CMDLINE="$(dirname "$CONFIG")/cmdline.txt"
+if [ "$NEW_BOOT" -eq 1 ] && [ -f "$CMDLINE" ]; then
+    # Anschluss des Displays (fkms meldet das DPI-Display als DSI-1)
+    DRM_CONN="DSI-1"
+    for c in /sys/class/drm/card*-DSI-* /sys/class/drm/card*-DPI-*; do
+        [ -e "$c" ] || continue
+        DRM_CONN="${c##*/card[0-9]-}"
+        break
+    done
+    python3 - "$CMDLINE" "${TMP_DIR}/cmdline.new" "$DRM_CONN" "${TMP_DIR}/config.new" \
+        "$NEW_OS" "$NEW_OS_L" "$NEW_OS_R" "$NEW_OS_T" "$NEW_OS_B" << 'PYEOF'
+import re, sys
+src, out, conn, cfg = sys.argv[1:5]
+use_os = sys.argv[5] == "1"
+l, r, t, b = [int(x) for x in sys.argv[6:10]]
+w, h = 800, 480
+for line in open(cfg):
+    m = re.match(r"\s*hdmi_timings\s*=\s*(\d+)\s+\d+\s+\d+\s+\d+\s+\d+\s+(\d+)", line)
+    if m:
+        w, h = int(m.group(1)), int(m.group(2))
+tokens = open(src).read().split()
+# eigene/alte Bildrand-Einträge entfernen (video=<Anschluss>:... bzw. DSI/DPI mit margin_)
+tokens = [x for x in tokens if not (x.startswith("video=" + conn + ":")
+          or (re.match(r"video=(DSI|DPI)-\d+:", x) and "margin_" in x))]
+if use_os and (l or r or t or b):
+    if l + r >= w or t + b >= h:
+        print("    WARNUNG: Bildrand zu groß, wird nicht gesetzt.")
+    else:
+        tokens.append("video=%s:%dx%d,margin_left=%d,margin_right=%d,margin_top=%d,margin_bottom=%d"
+                      % (conn, w, h, l, r, t, b))
+with open(out, "w") as f:
+    f.write(" ".join(tokens) + "\n")
+PYEOF
+    if ! cmp -s "$CMDLINE" "${TMP_DIR}/cmdline.new"; then
+        BACKUP="${CMDLINE}.backup-$(date +%Y%m%d-%H%M%S)"
+        cp "$CMDLINE" "$BACKUP"
+        cp "${TMP_DIR}/cmdline.new" "$CMDLINE"
+        CONFIG_CHANGED=1
+        echo "    Bildrand in ${CMDLINE} gesetzt (Anschluss ${DRM_CONN}). Backup: ${BACKUP}"
+    fi
 fi
 
 # ============================================================
