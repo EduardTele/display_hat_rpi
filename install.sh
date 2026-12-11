@@ -7,7 +7,7 @@
 #  Unterstützt: Buster, Bullseye, Bookworm, Trixie (32 und 64 Bit)
 # ============================================================
 
-INSTALLER_VERSION="3.4.1"   # Ersatzwert - maßgeblich ist version.xml
+INSTALLER_VERSION="3.5.0"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
@@ -32,6 +32,8 @@ DEF_OS_L=4; DEF_OS_R=4; DEF_OS_T=5; DEF_OS_B=5   # Bildrand in Pixeln
 
 # Aufruf:
 #   ohne Argumente                    -> Menü (läuft ohne Root-Rechte)
+#   --rand                            -> gleich die grafische Einstellung öffnen (einmalig nach
+#                                        "Bildrand auf 0" und Neustart, über den Autostart)
 #   --install <einstellungen> <ordner> -> Installation mit Root-Rechten (vom Menü per sudo gestartet)
 # Hintergrund: Ab Bookworm nutzt sudo "use_pty". Ein whiptail-Menü unter sudo nimmt dann
 # bei "curl | ..." keine Tasten an. Deshalb läuft das Menü ohne sudo.
@@ -74,6 +76,15 @@ if [ "$HAS_TTY" -eq 1 ] && [ "$EUID" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ ! -
     echo "    curl -sSL ${SELF_URL} | bash"
     echo ""
     exit 1
+fi
+
+# Nach dem Neustart (--rand): kurz warten, bis das Netz da ist
+if [ "$MODE" = "--rand" ]; then
+    echo "Warte auf die Netzwerkverbindung ..."
+    for _ in $(seq 1 45); do
+        curl -fsS --max-time 4 -o /dev/null "${RAW}/version.xml" 2>/dev/null && break
+        sleep 2
+    done
 fi
 
 # Eigene Datei für den Root-Teil
@@ -426,13 +437,21 @@ custom_gui() {   # 0 = übernehmen, 1 = abgebrochen, 2 = grafisch nicht möglich
         echo "PANEL_W=${PANEL_W}"
         echo "PANEL_H=${PANEL_H}"
         echo "INSTALLED=${installed}"
+        echo "DEF_DIM=${DEF_DIM}"
+        echo "DEF_TIMEOUT=${DEF_TIMEOUT}"
+        echo "DEF_DIMB=${DEF_DIMB}"
     } > "$in"
     rm -f "$out"
     [ "$UI" = "dialog" ] && clear
     echo "Die Einstellungen sind im Fenster auf dem Bildschirm geöffnet ..."
     python3 "$GUI_FILE" "$in" "$out" < /dev/null
     rc=$?
-    if [ "$rc" -eq 0 ] && [ -s "$out" ]; then
+    if { [ "$rc" -eq 0 ] || [ "$rc" -eq 4 ]; } && [ -s "$out" ]; then
+        if [ "$rc" -eq 4 ]; then
+            # Bildrand auf 0: danach neu starten und die Einstellung einmalig wieder öffnen
+            RAND_ONCE=1
+            REBOOT_CHOICE="$(read_setting "$out" ZERO_REBOOT later)"
+        fi
         S_DIM="$(read_setting "$out" DIM_ENABLED "$S_DIM")"
         S_TIMEOUT="$(read_setting "$out" DIM_TIMEOUT "$S_TIMEOUT")"
         S_MAX="$(read_setting "$out" MAX_BRIGHTNESS "$S_MAX")"
@@ -449,6 +468,42 @@ custom_gui() {   # 0 = übernehmen, 1 = abgebrochen, 2 = grafisch nicht möglich
     [ "$rc" -eq 1 ] && return 1
     echo "Grafische Einstellungen nicht möglich - weiter im Textmenü."
     return 2
+}
+
+# Nach dem nächsten Start die grafische Einstellung einmalig öffnen (Autostart des Benutzers)
+setup_rand_once() {
+    local user home dir auto
+    user="${SUDO_USER:-$(id -un)}"
+    home="$(getent passwd "$user" | cut -d: -f6)"
+    [ -n "$home" ] && [ -d "$home" ] || return 1
+    dir="${home}/.cache/touch-setup"
+    auto="${home}/.config/autostart/touch-display-rand-once.desktop"
+    mkdir -p "$dir" "$(dirname "$auto")" || return 1
+    [ "$SELF_FILE" -ef "${dir}/install.sh" ] || cp "$SELF_FILE" "${dir}/install.sh" || return 1
+    [ "$GUI_FILE" -ef "${dir}/display_settings.py" ] || cp "$GUI_FILE" "${dir}/display_settings.py" || return 1
+    cat > "${dir}/rand_once.sh" << 'ONCE'
+#!/bin/bash
+# Einmalig nach dem Neustart: Bildrand-Einstellung des Display-Installers öffnen
+rm -f "$HOME/.config/autostart/touch-display-rand-once.desktop"
+DIR="$(cd "$(dirname "$0")" && pwd)"
+sleep 6
+if command -v lxterminal >/dev/null 2>&1; then
+    exec lxterminal --title="Display-Bildrand" -e "bash \"$DIR/install.sh\" --rand"
+elif command -v x-terminal-emulator >/dev/null 2>&1; then
+    exec x-terminal-emulator -e bash "$DIR/install.sh" --rand
+fi
+ONCE
+    chmod 755 "${dir}/rand_once.sh"
+    {
+        echo "[Desktop Entry]"
+        echo "Type=Application"
+        echo "Name=Display-Bildrand einstellen (einmalig)"
+        echo "Exec=bash \"${dir}/rand_once.sh\""
+        echo "Terminal=false"
+        echo "NoDisplay=true"
+    } > "$auto"
+    [ "$(id -un)" = "$user" ] || chown -R "${user}:" "$dir" "$auto" "$(dirname "$auto")"
+    return 0
 }
 
 custom_settings() {
@@ -503,6 +558,23 @@ run_install() {
         echo "Installation fehlgeschlagen (Code $rc)."
         return "$rc"
     fi
+    if [ "${RAND_ONCE:-0}" = "1" ]; then
+        if setup_rand_once; then
+            echo "Nach dem Neustart öffnet sich die Bildrand-Einstellung einmalig."
+        else
+            echo "WARNUNG: Einstellung nach dem Neustart konnte nicht vorbereitet werden."
+        fi
+        if [ "$REBOOT_CHOICE" = "now" ]; then
+            [ "$UI" = "dialog" ] && clear
+            echo "Starte neu..."
+            "${AS_ROOT[@]}" reboot
+        else
+            ui_message "Bildrand auf 0 gesetzt.\n\nBitte den Pi später neu starten.\nDanach öffnet sich die Bildrand-Einstellung einmalig."
+            [ "$UI" = "dialog" ] && clear
+            echo "Bitte später neu starten: sudo reboot"
+        fi
+        return 0
+    fi
     if [ -f "${WORK}/reboot" ]; then
         if [ "$HAS_TTY" -eq 0 ] || ui_yesno "Installation abgeschlossen.\n\nDie Änderungen werden erst nach einem Neustart aktiv.\nJetzt neu starten?"; then
             [ "$UI" = "dialog" ] && clear
@@ -523,6 +595,15 @@ run_install() {
 if [ "$HAS_TTY" -eq 0 ]; then
     run_install
     exit $?
+fi
+
+# ---------- Nach dem Neustart: gleich die grafische Einstellung ----------
+if [ "$MODE" = "--rand" ]; then
+    if [ "$HAS_SAVED" -eq 1 ]; then load_saved; else load_defaults; fi
+    custom_settings && { run_install; exit $?; }
+    [ "$UI" = "dialog" ] && clear
+    echo "Beendet, nichts geändert."
+    exit 0
 fi
 
 # ---------- Hauptmenü ----------

@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.5.0 – 11.12.2026
+- Einstellungsfenster mit vier Reitern: Bildrand | Helligkeit | Dimmen | Drehen
+- „Dimmen“: Automatisch dimmen, Dimmen nach, gedimmte Helligkeit (Live-Vorschau) und Button
+  „Standard“ (Werte der Schnellinstallation)
+- „Bildrand“: Button „Auf 0 setzen“ – alle Ränder 0, installieren, Auswahl „Jetzt neu starten“ /
+  „Später neu starten“. Nach dem nächsten Start öffnet sich die Bildrand-Einstellung einmalig von
+  selbst (Autostart `~/.config/autostart/touch-display-rand-once.desktop`, löscht sich beim Start).
+- Installer: neuer Aufruf `install.sh --rand` (öffnet gleich das Einstellungsfenster)
+
 ## 3.4.1 – 11.12.2026
 - Bookworm/Trixie: Bildrand wirkt jetzt. Mit `vc4-fkms-v3d` liest die Firmware `overscan_*` zwar,
   der Desktop ignoriert es aber. Der Bildrand wird dort über den Grafiktreiber gesetzt:
