@@ -227,8 +227,8 @@ class Settings(object):
                 "Bildes schieben.  + = Rand größer,  − = Rand kleiner.\n"
                 "Wirksam nach dem Neustart des Pi.")
         if not self.installed:
-            text += ("\nHinweis: Der Bildschirm ist noch nicht eingerichtet – den Rahmen am besten "
-                     "nach der Installation einstellen.")
+            text += ("\nErstinstallation: der Rand wird erst auf 0 gesetzt. Nach dem Neustart öffnet "
+                     "sich diese Einstellung einmalig von selbst.")
         self.label(p, text, 11, fg=COL["muted"], justify="left", anchor="w",
                    wraplength=self.card_box()[2] - 30).pack(anchor="w", fill="x")
         self.os_info = self.label(p, "", 11, justify="left", anchor="w")
