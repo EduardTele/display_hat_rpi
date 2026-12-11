@@ -1,0 +1,46 @@
+#Bei bookworm Aktivieren, sonst Blackscreen beim Booten
+#dtoverlay=vc4-fkms-v3d
+
+#Display Rand 
+disable_overscan=0
+overscan_left=4
+overscan_right=4
+overscan_top=5
+overscan_bottom=5
+disable_overscan=1
+
+
+framebuffer_width=800
+framebuffer_height=480
+enable_dpi_lcd=1
+display_default_lcd=1
+dpi_group=2
+dpi_mode=87
+
+# Dein BT Display (DPI Mode 6 - 18 Bit)
+dpi_output_format=503830
+hdmi_timings=800 0 40 48 88 480 0 13 3 32 0 0 0 60 0 32000000 6
+
+# --- GPIO PIN MAPPING ---
+# Clock & Enable
+gpio=0-1=a2,np
+# I2C Hardware Pins explizit zuweisen (Alt0)
+gpio=2-3=a0,np
+# RGB Farben (18-Bit)
+gpio=4-9=a2,np
+gpio=12-17=a2,np
+gpio=20-25=a2,np
+
+# --- PANEL STEUERUNG ---
+# Backlight an (invertiert = dl) und Reset High halten
+gpio=18=op,dl
+gpio=19,26=op,dh
+
+#dtparam=i2c_arm=on
+#dtparam=i2c_arm_baudrate=400000
+dtparam=audio=off
+dtparam=spi=off
+display_auto_detect=0
+dtoverlay=i2c-gpio,bus=1,i2c_gpio_sda=2,i2c_gpio_scl=3,i2c_gpio_delay_us=1
+dtoverlay=pwm-2chan
+

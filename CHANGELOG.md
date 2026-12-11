@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.6.0 – 11.12.2026
+- Einstellungsfenster: nur noch die Reiter Bildrand | Dimmen | Drehen. Unter „Dimmen“ liegen
+  Dimmen an/aus, Dimmen nach, volle und gedimmte Helligkeit (Live-Vorschau) und „Standard“
+  (setzt alles davon auf die Werte der Schnellinstallation).
+- Desktop-Verknüpfung **„Display Konfigurieren“** mit eigenem Symbol wird automatisch angelegt und
+  öffnet das Einstellungsfenster (`/opt/touch-driver/display_konfigurieren.sh` → `install.sh --gui`).
+  Dafür liegen `install.sh`, `display_settings.py` und das Symbol jetzt in `/opt/touch-driver`;
+  `python3-tk` wird mitinstalliert.
+- „Bildrand auf 0“: die Einstellung nach dem Neustart startet über dieselbe Verknüpfung.
+
 ## 3.5.0 – 11.12.2026
 - Einstellungsfenster mit vier Reitern: Bildrand | Helligkeit | Dimmen | Drehen
 - „Dimmen“: Automatisch dimmen, Dimmen nach, gedimmte Helligkeit (Live-Vorschau) und Button

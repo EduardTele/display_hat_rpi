@@ -7,7 +7,7 @@
 #  Unterstützt: Buster, Bullseye, Bookworm, Trixie (32 und 64 Bit)
 # ============================================================
 
-INSTALLER_VERSION="3.5.0"   # Ersatzwert - maßgeblich ist version.xml
+INSTALLER_VERSION="3.6.0"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
@@ -32,12 +32,14 @@ DEF_OS_L=4; DEF_OS_R=4; DEF_OS_T=5; DEF_OS_B=5   # Bildrand in Pixeln
 
 # Aufruf:
 #   ohne Argumente                    -> Menü (läuft ohne Root-Rechte)
-#   --rand                            -> gleich die grafische Einstellung öffnen (einmalig nach
-#                                        "Bildrand auf 0" und Neustart, über den Autostart)
+#   --gui                             -> gleich die grafische Einstellung öffnen (Desktop-Verknüpfung
+#                                        "Display Konfigurieren", einmalig nach "Bildrand auf 0")
+#   --rand                            -> wie --gui (älterer Name)
 #   --install <einstellungen> <ordner> -> Installation mit Root-Rechten (vom Menü per sudo gestartet)
 # Hintergrund: Ab Bookworm nutzt sudo "use_pty". Ein whiptail-Menü unter sudo nimmt dann
 # bei "curl | ..." keine Tasten an. Deshalb läuft das Menü ohne sudo.
 MODE="${1:-menu}"
+[ "$MODE" = "--gui" ] && MODE="--rand"
 
 info() { echo ">>> $*"; }
 warn() { echo "    WARNUNG: $*"; }
@@ -438,6 +440,7 @@ custom_gui() {   # 0 = übernehmen, 1 = abgebrochen, 2 = grafisch nicht möglich
         echo "PANEL_H=${PANEL_H}"
         echo "INSTALLED=${installed}"
         echo "DEF_DIM=${DEF_DIM}"
+        echo "DEF_MAX=${DEF_MAX}"
         echo "DEF_TIMEOUT=${DEF_TIMEOUT}"
         echo "DEF_DIMB=${DEF_DIMB}"
     } > "$in"
@@ -472,37 +475,21 @@ custom_gui() {   # 0 = übernehmen, 1 = abgebrochen, 2 = grafisch nicht möglich
 
 # Nach dem nächsten Start die grafische Einstellung einmalig öffnen (Autostart des Benutzers)
 setup_rand_once() {
-    local user home dir auto
+    local user home auto
     user="${SUDO_USER:-$(id -un)}"
     home="$(getent passwd "$user" | cut -d: -f6)"
-    [ -n "$home" ] && [ -d "$home" ] || return 1
-    dir="${home}/.cache/touch-setup"
+    [ -n "$home" ] && [ -d "$home" ] && [ -x "${INSTALL_DIR}/display_konfigurieren.sh" ] || return 1
     auto="${home}/.config/autostart/touch-display-rand-once.desktop"
-    mkdir -p "$dir" "$(dirname "$auto")" || return 1
-    [ "$SELF_FILE" -ef "${dir}/install.sh" ] || cp "$SELF_FILE" "${dir}/install.sh" || return 1
-    [ "$GUI_FILE" -ef "${dir}/display_settings.py" ] || cp "$GUI_FILE" "${dir}/display_settings.py" || return 1
-    cat > "${dir}/rand_once.sh" << 'ONCE'
-#!/bin/bash
-# Einmalig nach dem Neustart: Bildrand-Einstellung des Display-Installers öffnen
-rm -f "$HOME/.config/autostart/touch-display-rand-once.desktop"
-DIR="$(cd "$(dirname "$0")" && pwd)"
-sleep 6
-if command -v lxterminal >/dev/null 2>&1; then
-    exec lxterminal --title="Display-Bildrand" -e "bash \"$DIR/install.sh\" --rand"
-elif command -v x-terminal-emulator >/dev/null 2>&1; then
-    exec x-terminal-emulator -e bash "$DIR/install.sh" --rand
-fi
-ONCE
-    chmod 755 "${dir}/rand_once.sh"
+    mkdir -p "$(dirname "$auto")" || return 1
     {
         echo "[Desktop Entry]"
         echo "Type=Application"
         echo "Name=Display-Bildrand einstellen (einmalig)"
-        echo "Exec=bash \"${dir}/rand_once.sh\""
+        echo "Exec=${INSTALL_DIR}/display_konfigurieren.sh --once"
         echo "Terminal=false"
         echo "NoDisplay=true"
     } > "$auto"
-    [ "$(id -un)" = "$user" ] || chown -R "${user}:" "$dir" "$auto" "$(dirname "$auto")"
+    [ "$(id -un)" = "$user" ] || chown "${user}:" "$auto" "$(dirname "$auto")"
     return 0
 }
 
@@ -760,6 +747,8 @@ fi
 # ============================================================
 info "[2/6] Installiere Pakete..."
 apt-get install -y python3-pip python3-evdev python3-rpi.gpio i2c-tools curl
+# Einstellungsfenster "Display Konfigurieren"
+apt-get install -y python3-tk >/dev/null 2>&1 || warn "python3-tk nicht installierbar (Einstellungsfenster ohne Funktion)."
 
 # pip-Flag nur verwenden, wenn pip es kennt (ab Bookworm nötig, Buster kennt es nicht)
 PIP_FLAG=""
@@ -805,10 +794,13 @@ done
 # 3. Dateien von GitHub holen
 # ============================================================
 info "[3/6] Lade Dateien von GitHub..."
-for f in config.txt touch_driver.py touch.service desktop_wake.py rotate_screen.sh; do
+for f in config.txt touch_driver.py touch.service desktop_wake.py rotate_screen.sh \
+         display_settings.py display_konfigurieren.sh; do
     curl -fsSL "${RAW}/${f}?nocache=$(date +%s%N)" -o "${TMP_DIR}/${f}"
     sed -i 's/\r$//' "${TMP_DIR}/${f}"
 done
+curl -fsSL "${RAW}/display_konfigurieren.png?nocache=$(date +%s%N)" -o "${TMP_DIR}/display_konfigurieren.png" \
+    || warn "Symbol für die Verknüpfung nicht geladen."
 
 # ============================================================
 # 4. config.txt zusammenführen
@@ -1062,6 +1054,61 @@ if [ "$NEW_BOOT" -eq 1 ]; then
     if [ -f "$LABWC_AUTOSTART" ] && ! grep -q "xdg-autostart\|rotate_screen" "$LABWC_AUTOSTART"; then
         echo "${INSTALL_DIR}/rotate_screen.sh &" >> "$LABWC_AUTOSTART"
     fi
+fi
+
+# Einstellungsfenster und Desktop-Verknüpfung "Display Konfigurieren"
+# (install.sh selbst wird mit abgelegt: die Verknüpfung startet "install.sh --gui")
+put_file() {   # put_file QUELLE ZIEL MODUS  (neue Datei + mv, falls das Ziel gerade läuft)
+    cp "$1" "${2}.new" && chmod "$3" "${2}.new" && mv -f "${2}.new" "$2"
+}
+put_file "$0" "${INSTALL_DIR}/install.sh" 755
+put_file "${TMP_DIR}/display_settings.py" "${INSTALL_DIR}/display_settings.py" 755
+put_file "${TMP_DIR}/display_konfigurieren.sh" "${INSTALL_DIR}/display_konfigurieren.sh" 755
+[ -s "${TMP_DIR}/display_konfigurieren.png" ] && \
+    put_file "${TMP_DIR}/display_konfigurieren.png" "${INSTALL_DIR}/display_konfigurieren.png" 644
+
+DESK_USER="${SUDO_USER:-}"
+if [ -z "$DESK_USER" ] || [ "$DESK_USER" = "root" ]; then
+    DESK_USER="$(getent passwd 1000 | cut -d: -f1)"
+fi
+DESK_HOME="$(getent passwd "$DESK_USER" | cut -d: -f6 || true)"
+DESK_DIR=""
+if [ -n "$DESK_USER" ] && [ -d "$DESK_HOME" ]; then
+    DESK_DIR="$(runuser -u "$DESK_USER" -- xdg-user-dir DESKTOP 2>/dev/null || true)"
+    if [ -z "$DESK_DIR" ] || [ "$DESK_DIR" = "$DESK_HOME" ]; then
+        DESK_DIR="${DESK_HOME}/Desktop"
+    fi
+fi
+if [ -n "$DESK_DIR" ] && [ -d "$DESK_DIR" ]; then
+    LAUNCHER="${DESK_DIR}/display-konfigurieren.desktop"
+    {
+        echo "[Desktop Entry]"
+        echo "Type=Application"
+        echo "Name=Display Konfigurieren"
+        echo "Comment=Bildrand, Dimmen und Ausrichtung des Displays einstellen"
+        echo "Exec=${INSTALL_DIR}/display_konfigurieren.sh"
+        echo "Icon=${INSTALL_DIR}/display_konfigurieren.png"
+        echo "Terminal=false"
+        echo "Categories=Settings;"
+    } > "$LAUNCHER"
+    chmod 755 "$LAUNCHER"
+    chown "${DESK_USER}:" "$LAUNCHER"
+    # Doppelklick ohne Rückfrage "Ausführen?" (Dateimanager des Desktops)
+    LIBFM_CONF="${DESK_HOME}/.config/libfm/libfm.conf"
+    if [ ! -f "$LIBFM_CONF" ]; then
+        runuser -u "$DESK_USER" -- mkdir -p "$(dirname "$LIBFM_CONF")"
+        printf '[config]\nquick_exec=1\n' > "$LIBFM_CONF"
+        chown "${DESK_USER}:" "$LIBFM_CONF"
+    elif grep -q "^quick_exec=" "$LIBFM_CONF"; then
+        sed -i 's/^quick_exec=.*/quick_exec=1/' "$LIBFM_CONF"
+    elif grep -q "^\[config\]" "$LIBFM_CONF"; then
+        sed -i '/^\[config\]/a quick_exec=1' "$LIBFM_CONF"
+    else
+        printf '\n[config]\nquick_exec=1\n' >> "$LIBFM_CONF"
+    fi
+    echo "    Verknüpfung \"Display Konfigurieren\" auf dem Desktop: ${LAUNCHER}"
+else
+    echo "    Kein Desktop-Ordner gefunden - keine Verknüpfung angelegt."
 fi
 
 # ============================================================
