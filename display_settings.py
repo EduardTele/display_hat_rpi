@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Grafische Einstellungen für den DPI-Touchscreen (wird von install.sh bei
-"Benutzerdefiniert" gestartet, wenn ein Desktop da ist).
+Grafische Einstellungen für den DPI-Touchscreen. Wird von install.sh gestartet: bei
+"Benutzerdefiniert" (wenn ein Desktop da ist) und über die Desktop-Verknüpfung
+"Display Konfigurieren" (install.sh --gui).
 
   - Bildrand (Overscan): roter Rahmen mit + / - je Seite, wirksam nach dem Neustart
-  - Helligkeit voll / gedimmt mit Live-Vorschau (nur wenn der Touch-Treiber läuft)
-  - Dimmen an/aus, Zeit bis zum Dimmen, gedimmte Helligkeit, Standardwerte
+  - Dimmen: an/aus, Zeit bis zum Dimmen, volle und gedimmte Helligkeit mit Live-Vorschau
+    (nur wenn der Touch-Treiber läuft), Standardwerte
   - Bildschirm-Ausrichtung
 
 Aufruf: display_settings.py EINGABE AUSGABE
@@ -88,6 +89,7 @@ class Settings(object):
         self.dim_b = min(self.dim_b, self.max_b)
         self.desktop = conf.get("DESKTOP_WAKE", "1")
         self.defaults = {"dim": conf.get("DEF_DIM", "1") != "0",
+                         "max_b": to_int(conf.get("DEF_MAX"), 76, 5, 100),
                          "timeout": to_int(conf.get("DEF_TIMEOUT"), 60, 5, 86400),
                          "dim_b": to_int(conf.get("DEF_DIMB"), 32, 0, 100)}
         self.zero_reboot = None
@@ -169,8 +171,8 @@ class Settings(object):
         tabs.pack(side="top", fill="x", padx=6, pady=(6, 2))
         self.tab_btn = {}
         narrow = w < 420     # Hochformat (90°/270°)
-        tab_text = (("rand", "Rand"), ("hell", "Hell"), ("dimm", "Dimmen"), ("dreh", "Drehen")) if narrow else \
-            (("rand", "Bildrand"), ("hell", "Helligkeit"), ("dimm", "Dimmen"), ("dreh", "Drehen"))
+        tab_text = (("rand", "Rand"), ("dimm", "Dimmen"), ("dreh", "Drehen")) if narrow else \
+            (("rand", "Bildrand"), ("dimm", "Dimmen"), ("dreh", "Drehen"))
         for key, text in tab_text:
             b = self.button(tabs, text, lambda k=key: self.show_page(k), size=11 if narrow else 12)
             b.pack(side="left", expand=True, fill="x", padx=2)
@@ -185,8 +187,7 @@ class Settings(object):
         self.body = tk.Frame(self.card, bg=COL["card"])
         self.body.pack(side="top", fill="both", expand=True, padx=10, pady=2)
         self.scales = {}
-        self.pages = {"rand": self.page_rand(), "hell": self.page_hell(), "dimm": self.page_dimm(),
-                      "dreh": self.page_dreh()}
+        self.pages = {"rand": self.page_rand(), "dimm": self.page_dimm(), "dreh": self.page_dreh()}
         self.scales["max"][0].set(self.max_b)
         self.scales["dim"][0].set(self.dim_b)
         self.update_bright_labels()
@@ -202,7 +203,7 @@ class Settings(object):
                 g["frame"].place(**g["pos"])
             else:
                 g["frame"].place_forget()
-        if key in ("hell", "dimm"):
+        if key == "dimm":
             self.set_preview(self.max_b)
         else:
             self.stop_preview()
@@ -372,35 +373,28 @@ class Settings(object):
         """Überschrift mit Wert, darunter  −  [Regler]  +"""
         length = self.card_box()[2] - 140
         head = tk.Frame(parent, bg=COL["card"])
-        head.pack(fill="x", pady=(6, 0))
+        head.pack(fill="x", pady=(2, 0))
         self.label(head, text, 12, bold=True, anchor="w").pack(side="left")
         val = self.label(head, "", 12, bold=True)
         val.pack(side="left", padx=8)
         row = tk.Frame(parent, bg=COL["card"])
         row.pack(fill="x", pady=(0, 2))
-        self.button(row, "−", lambda: self.step_bright(key, -1), w=2, size=14, repeat=True).pack(side="left")
+        self.button(row, "−", lambda: self.step_bright(key, -1), w=2, size=12, repeat=True).pack(side="left")
         sc = tk.Scale(row, from_=lo, to=100, orient="horizontal", resolution=1, showvalue=0,
-                      length=max(120, length), width=34, sliderlength=44, bd=0, highlightthickness=0,
+                      length=max(120, length), width=28, sliderlength=44, bd=0, highlightthickness=0,
                       bg=COL["btn_act"], troughcolor=COL["bg"], activebackground=COL["accent"],
                       command=lambda v: self.on_scale(key, v))
         sc.pack(side="left", padx=6)
-        self.button(row, "+", lambda: self.step_bright(key, 1), w=2, size=14, repeat=True).pack(side="left")
+        self.button(row, "+", lambda: self.step_bright(key, 1), w=2, size=12, repeat=True).pack(side="left")
         self.scales[key] = (sc, val)
 
     def preview_hint(self, parent, text):
         if self.preview_ok:
             t, fg = text, COL["muted"]
         else:
-            t, fg = ("Keine Live-Vorschau: der Touch-Treiber läuft noch nicht (z. B. Erstinstallation). "
-                     "Die Werte werden trotzdem übernommen."), COL["hint"]
+            t, fg = "Keine Live-Vorschau: der Touch-Treiber läuft noch nicht.", COL["hint"]
         self.label(parent, t, 10, fg=fg, justify="left",
-                   wraplength=self.card_box()[2] - 30).pack(anchor="w", pady=(6, 0))
-
-    def page_hell(self):
-        p = tk.Frame(self.body, bg=COL["card"])
-        self.slider(p, "max", "Volle Helligkeit", 5)
-        self.preview_hint(p, "Live-Vorschau: der Bildschirm zeigt die eingestellte Helligkeit sofort.")
-        return p
+                   wraplength=self.card_box()[2] - 30).pack(anchor="w", pady=(2, 0))
 
     def update_bright_labels(self):
         self.scales["max"][1].configure(text="%d %%" % self.max_b)
@@ -431,11 +425,11 @@ class Settings(object):
 
     def preview_full(self):
         self.preview_back = None
-        if self.page in ("hell", "dimm"):
+        if self.page == "dimm":
             self.set_preview(self.max_b)
 
     def set_preview(self, percent):
-        if not self.preview_ok or getattr(self, "page", "") not in ("hell", "dimm"):
+        if not self.preview_ok or getattr(self, "page", "") != "dimm":
             return
         self.preview_val = percent
         self.write_preview()
@@ -475,9 +469,9 @@ class Settings(object):
     def page_dimm(self):
         p = tk.Frame(self.body, bg=COL["card"])
         narrow = self.card_box()[2] < 420
-        lw = 12 if narrow else 20
+        lw = 11 if narrow else 20
         row = tk.Frame(p, bg=COL["card"])
-        row.pack(fill="x", pady=(6, 2))
+        row.pack(fill="x", pady=(2, 1))
         self.label(row, "Auto-Dimmen" if narrow else "Automatisch dimmen", 12, bold=True, width=lw,
                    anchor="w").pack(side="left")
         self.dim_btn = self.button(row, "", self.toggle_dim, w=5, size=12, bold=True)
@@ -486,28 +480,34 @@ class Settings(object):
             self.button(row, "Standard", self.reset_dimm, size=11).pack(side="right")
 
         row = tk.Frame(p, bg=COL["card"])
-        row.pack(fill="x", pady=2)
+        row.pack(fill="x", pady=1)
         self.label(row, "Dimmen nach", 12, bold=True, width=lw, anchor="w").pack(side="left")
-        self.to_minus = self.button(row, "−", lambda: self.step_timeout(-1), w=2, size=14, repeat=True)
+        self.to_minus = self.button(row, "−", lambda: self.step_timeout(-1), w=2, size=12 if narrow else 14, repeat=True)
         self.to_minus.pack(side="left")
-        self.to_val = self.label(row, "", 12, bold=True, width=10)
+        self.to_val = self.label(row, "", 12, bold=True, width=5 if narrow else 10)
         self.to_val.pack(side="left")
-        self.to_plus = self.button(row, "+", lambda: self.step_timeout(1), w=2, size=14, repeat=True)
+        self.to_plus = self.button(row, "+", lambda: self.step_timeout(1), w=2, size=12 if narrow else 14, repeat=True)
         self.to_plus.pack(side="left")
 
+        self.slider(p, "max", "Volle Helligkeit", 5)
         self.slider(p, "dim", "Gedimmte Helligkeit", 0)
-        self.preview_hint(p, "Live-Vorschau; nach 3 s geht der Bildschirm wieder auf volle Helligkeit.")
+        if not self.preview_ok or narrow:
+            self.preview_hint(p, "Live-Vorschau; „Gedimmt“ geht nach 3 s wieder auf volle Helligkeit.")
         if narrow:
             self.button(p, "Standardwerte", self.reset_dimm, size=11).pack(anchor="w", pady=(8, 0))
         self.update_dimm()
         return p
 
     def reset_dimm(self):
-        """Dimmen auf Standardwerte (wie Schnellinstallation)."""
+        """Dimmen und Helligkeit auf Standardwerte (wie Schnellinstallation)."""
+        self.scales["max"][0].set(self.defaults["max_b"])
+        self.max_b = self.defaults["max_b"]
         self.dim = self.defaults["dim"]
         self.timeout = self.defaults["timeout"]
         self.update_dimm()
-        self.scales["dim"][0].set(min(self.defaults["dim_b"], self.max_b))
+        self.dim_b = min(self.defaults["dim_b"], self.max_b)
+        self.scales["dim"][0].set(self.dim_b)
+        self.update_bright_labels()
 
     # ---------- Seite Drehen ----------
     def page_dreh(self):

@@ -7,7 +7,7 @@
 #  Unterstützt: Buster, Bullseye, Bookworm, Trixie (32 und 64 Bit)
 # ============================================================
 
-INSTALLER_VERSION="3.5.0"   # Ersatzwert - maßgeblich ist version.xml
+INSTALLER_VERSION="3.6.0"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
@@ -32,12 +32,17 @@ DEF_OS_L=4; DEF_OS_R=4; DEF_OS_T=5; DEF_OS_B=5   # Bildrand in Pixeln
 
 # Aufruf:
 #   ohne Argumente                    -> Menü (läuft ohne Root-Rechte)
-#   --rand                            -> gleich die grafische Einstellung öffnen (einmalig nach
-#                                        "Bildrand auf 0" und Neustart, über den Autostart)
+#   --gui                             -> gleich die grafische Einstellung öffnen (Desktop-Verknüpfung
+#                                        "Display Konfigurieren", einmalig nach "Bildrand auf 0")
+#                                        Übernimmt nur die Einstellungen, ohne Internet (--apply)
+#   --rand                            -> wie --gui (älterer Name)
+#   --apply <einstellungen> <ordner>  -> nur Einstellungen übernehmen, mit den Dateien aus
+#                                        /opt/touch-driver/files (offline, ohne apt/Download)
 #   --install <einstellungen> <ordner> -> Installation mit Root-Rechten (vom Menü per sudo gestartet)
 # Hintergrund: Ab Bookworm nutzt sudo "use_pty". Ein whiptail-Menü unter sudo nimmt dann
 # bei "curl | ..." keine Tasten an. Deshalb läuft das Menü ohne sudo.
 MODE="${1:-menu}"
+[ "$MODE" = "--gui" ] && MODE="--rand"
 
 info() { echo ">>> $*"; }
 warn() { echo "    WARNUNG: $*"; }
@@ -48,7 +53,9 @@ read_setting() {   # read_setting DATEI KEY STANDARD
     echo "${v:-$3}"
 }
 
-if [ "$MODE" != "--install" ]; then
+FILES_DIR="${INSTALL_DIR}/files"   # Kopie der Repo-Dateien für das Übernehmen ohne Internet
+
+if [ "$MODE" != "--install" ] && [ "$MODE" != "--apply" ]; then
 # ============================================================
 # MENÜ
 # ============================================================
@@ -78,13 +85,15 @@ if [ "$HAS_TTY" -eq 1 ] && [ "$EUID" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ ! -
     exit 1
 fi
 
-# Nach dem Neustart (--rand): kurz warten, bis das Netz da ist
+# Über die Verknüpfung "Display Konfigurieren" (--gui): nur Einstellungen übernehmen, ohne Internet
+OFFLINE=0
 if [ "$MODE" = "--rand" ]; then
-    echo "Warte auf die Netzwerkverbindung ..."
-    for _ in $(seq 1 45); do
-        curl -fsS --max-time 4 -o /dev/null "${RAW}/version.xml" 2>/dev/null && break
-        sleep 2
-    done
+    OFFLINE=1
+    if [ ! -f "${FILES_DIR}/config.txt" ] || [ ! -f "${FILES_DIR}/display_settings.py" ]; then
+        echo "Die Dateien für das Einstellen ohne Internet fehlen noch."
+        echo "Bitte den Display-Treiber einmal über den Updater aktualisieren oder neu installieren."
+        exit 1
+    fi
 fi
 
 # Eigene Datei für den Root-Teil
@@ -103,7 +112,8 @@ else
 fi
 
 # Maßgebliche Versionsnummer steht in version.xml im Repo
-REPO_VERSION="$(curl -fsSL "${RAW}/version.xml?nocache=$(date +%s%N)" 2>/dev/null \
+REPO_VERSION=""
+[ "$OFFLINE" -eq 1 ] || REPO_VERSION="$(curl -fsSL --max-time 15 "${RAW}/version.xml?nocache=$(date +%s%N)" 2>/dev/null \
     | sed -n 's:.*<version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</version>.*:\1:p' | head -n 1)"
 [ -n "$REPO_VERSION" ] && INSTALLER_VERSION="$REPO_VERSION"
 echo "$INSTALLER_VERSION" > "${WORK}/repo_version"
@@ -119,7 +129,7 @@ else
 fi
 
 # Bedienoberfläche: dialog (auch per Maus/Touch bedienbar), sonst whiptail
-if [ "$HAS_TTY" -eq 1 ] && ! command -v dialog >/dev/null 2>&1; then
+if [ "$HAS_TTY" -eq 1 ] && [ "$OFFLINE" -eq 0 ] && ! command -v dialog >/dev/null 2>&1; then
     echo "Menü wird vorbereitet ..."
     "${AS_ROOT[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dialog < /dev/null > /dev/null 2>&1 || true
 fi
@@ -348,7 +358,7 @@ custom_menu() {
 GUI_FILE=""
 gui_prepare() {
     [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 1
-    if ! python3 -c "import tkinter" 2>/dev/null; then
+    if [ "$OFFLINE" -eq 0 ] && ! python3 -c "import tkinter" 2>/dev/null; then
         echo "Grafische Einstellungen werden vorbereitet (python3-tk) ..."
         "${AS_ROOT[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-tk < /dev/null > /dev/null 2>&1
         python3 -c "import tkinter" 2>/dev/null || return 1
@@ -363,7 +373,8 @@ gui_prepare() {
         fi
     fi
     # Live-Vorschau der Helligkeit braucht den neuen Treiber: läuft noch ein alter, nur ihn erneuern
-    if systemctl is-active --quiet touch.service 2>/dev/null && [ -f "${INSTALL_DIR}/touch_driver.py" ] \
+    python3 -c "import tkinter" 2>/dev/null || return 1
+    if [ "$OFFLINE" -eq 0 ] && systemctl is-active --quiet touch.service 2>/dev/null && [ -f "${INSTALL_DIR}/touch_driver.py" ] \
         && ! grep -q "PREVIEW_FILE" "${INSTALL_DIR}/touch_driver.py"; then
         echo "Touch-Treiber wird für die Live-Vorschau der Helligkeit aktualisiert ..."
         if curl -fsSL "${RAW}/touch_driver.py?nocache=$(date +%s%N)" -o "${WORK}/touch_driver.py" \
@@ -438,6 +449,7 @@ custom_gui() {   # 0 = übernehmen, 1 = abgebrochen, 2 = grafisch nicht möglich
         echo "PANEL_H=${PANEL_H}"
         echo "INSTALLED=${installed}"
         echo "DEF_DIM=${DEF_DIM}"
+        echo "DEF_MAX=${DEF_MAX}"
         echo "DEF_TIMEOUT=${DEF_TIMEOUT}"
         echo "DEF_DIMB=${DEF_DIMB}"
     } > "$in"
@@ -472,37 +484,21 @@ custom_gui() {   # 0 = übernehmen, 1 = abgebrochen, 2 = grafisch nicht möglich
 
 # Nach dem nächsten Start die grafische Einstellung einmalig öffnen (Autostart des Benutzers)
 setup_rand_once() {
-    local user home dir auto
+    local user home auto
     user="${SUDO_USER:-$(id -un)}"
     home="$(getent passwd "$user" | cut -d: -f6)"
-    [ -n "$home" ] && [ -d "$home" ] || return 1
-    dir="${home}/.cache/touch-setup"
+    [ -n "$home" ] && [ -d "$home" ] && [ -x "${INSTALL_DIR}/display_konfigurieren.sh" ] || return 1
     auto="${home}/.config/autostart/touch-display-rand-once.desktop"
-    mkdir -p "$dir" "$(dirname "$auto")" || return 1
-    [ "$SELF_FILE" -ef "${dir}/install.sh" ] || cp "$SELF_FILE" "${dir}/install.sh" || return 1
-    [ "$GUI_FILE" -ef "${dir}/display_settings.py" ] || cp "$GUI_FILE" "${dir}/display_settings.py" || return 1
-    cat > "${dir}/rand_once.sh" << 'ONCE'
-#!/bin/bash
-# Einmalig nach dem Neustart: Bildrand-Einstellung des Display-Installers öffnen
-rm -f "$HOME/.config/autostart/touch-display-rand-once.desktop"
-DIR="$(cd "$(dirname "$0")" && pwd)"
-sleep 6
-if command -v lxterminal >/dev/null 2>&1; then
-    exec lxterminal --title="Display-Bildrand" -e "bash \"$DIR/install.sh\" --rand"
-elif command -v x-terminal-emulator >/dev/null 2>&1; then
-    exec x-terminal-emulator -e bash "$DIR/install.sh" --rand
-fi
-ONCE
-    chmod 755 "${dir}/rand_once.sh"
+    mkdir -p "$(dirname "$auto")" || return 1
     {
         echo "[Desktop Entry]"
         echo "Type=Application"
         echo "Name=Display-Bildrand einstellen (einmalig)"
-        echo "Exec=bash \"${dir}/rand_once.sh\""
+        echo "Exec=${INSTALL_DIR}/display_konfigurieren.sh --once"
         echo "Terminal=false"
         echo "NoDisplay=true"
     } > "$auto"
-    [ "$(id -un)" = "$user" ] || chown -R "${user}:" "$dir" "$auto" "$(dirname "$auto")"
+    [ "$(id -un)" = "$user" ] || chown "${user}:" "$auto" "$(dirname "$auto")"
     return 0
 }
 
@@ -524,7 +520,8 @@ term_size() {
 
 # ---------- Installation starten ----------
 run_install() {
-    local conf="${WORK}/settings.conf" rc
+    local conf="${WORK}/settings.conf" rc ROOT_MODE="--install"
+    [ "$OFFLINE" -eq 1 ] && ROOT_MODE="--apply"
     {
         echo "DIM_ENABLED=${S_DIM}"
         echo "DIM_TIMEOUT=${S_TIMEOUT}"
@@ -542,13 +539,13 @@ run_install() {
     if [ "$UI" = "dialog" ]; then
         # Ausgabe in einem Fenster mit OK-Knopf (antippbar)
         term_size
-        { "${AS_ROOT[@]}" bash "$SELF_FILE" --install "$conf" "$WORK" < /dev/null; echo "$?" > "${WORK}/.rc"; } 2>&1 \
+        { "${AS_ROOT[@]}" bash "$SELF_FILE" "$ROOT_MODE" "$conf" "$WORK" < /dev/null; echo "$?" > "${WORK}/.rc"; } 2>&1 \
             | dialog --input-fd 3 --title "Installation" --ok-label "OK" \
                 --programbox "$(( TERM_ROWS - 2 ))" "$(( TERM_COLS - 4 ))" 3< /dev/tty 2>/dev/null
         rc="$(cat "${WORK}/.rc" 2>/dev/null || echo 1)"
     else
         [ "$UI" = "whiptail" ] && clear
-        "${AS_ROOT[@]}" bash "$SELF_FILE" --install "$conf" "$WORK" < /dev/null
+        "${AS_ROOT[@]}" bash "$SELF_FILE" "$ROOT_MODE" "$conf" "$WORK" < /dev/null
         rc=$?
         echo ""
     fi
@@ -640,6 +637,8 @@ fi
 # INSTALLATION (mit Root-Rechten)
 # ============================================================
 set -e
+APPLY_ONLY=0
+[ "$MODE" = "--apply" ] && APPLY_ONLY=1
 SETTINGS_IN="${2:-}"
 STATUS_DIR="${3:-}"
 if [ -n "$STATUS_DIR" ] && [ -s "${STATUS_DIR}/repo_version" ]; then
@@ -696,7 +695,9 @@ fi
 echo "System:      ${PRETTY_NAME}"
 echo "Codename:    ${CODENAME} (${ARCH})"
 echo "Config:      ${CONFIG}"
-if [ "$FIRST_INSTALL" -eq 1 ]; then
+if [ "$APPLY_ONLY" -eq 1 ]; then
+    echo "Modus:       Nur Einstellungen übernehmen (ohne Internet)"
+elif [ "$FIRST_INSTALL" -eq 1 ]; then
     echo "Modus:       Erstinstallation"
 else
     echo "Modus:       Update"
@@ -715,6 +716,30 @@ else
 fi
 echo ""
 
+if [ "$APPLY_ONLY" -eq 1 ]; then
+# ============================================================
+# Nur Einstellungen übernehmen: Dateien der letzten Installation, kein apt, kein Download
+# ============================================================
+info "[1-3/6] Nutze die installierten Dateien (${FILES_DIR}) ..."
+if [ "$FIRST_INSTALL" -eq 1 ] || [ ! -f "${FILES_DIR}/config.txt" ]; then
+    echo "FEHLER: Treiber ist nicht vollständig installiert. Bitte einmal über den Updater installieren."
+    exit 1
+fi
+for f in config.txt touch_driver.py touch.service desktop_wake.py rotate_screen.sh \
+         display_settings.py display_konfigurieren.sh display_konfigurieren.png; do
+    if [ -f "${FILES_DIR}/${f}" ]; then
+        cp "${FILES_DIR}/${f}" "${TMP_DIR}/${f}"
+    elif [ -f "${INSTALL_DIR}/${f}" ]; then
+        cp "${INSTALL_DIR}/${f}" "${TMP_DIR}/${f}"
+    elif [ "$f" = "touch.service" ] && [ -f "$SERVICE_FILE" ]; then
+        cp "$SERVICE_FILE" "${TMP_DIR}/${f}"
+    fi
+done
+for f in config.txt touch_driver.py touch.service desktop_wake.py rotate_screen.sh display_settings.py \
+         display_konfigurieren.sh; do
+    [ -f "${TMP_DIR}/${f}" ] || { echo "FEHLER: ${f} fehlt. Bitte einmal über den Updater installieren."; exit 1; }
+done
+else
 # --- Internet prüfen ---
 if ! curl -fsS --max-time 15 -o /dev/null "${RAW}/install.sh"; then
     echo "FEHLER: Keine Verbindung zu GitHub. Ist der Pi online?"
@@ -760,6 +785,8 @@ fi
 # ============================================================
 info "[2/6] Installiere Pakete..."
 apt-get install -y python3-pip python3-evdev python3-rpi.gpio i2c-tools curl
+# Einstellungsfenster "Display Konfigurieren"
+apt-get install -y python3-tk >/dev/null 2>&1 || warn "python3-tk nicht installierbar (Einstellungsfenster ohne Funktion)."
 
 # pip-Flag nur verwenden, wenn pip es kennt (ab Bookworm nötig, Buster kennt es nicht)
 PIP_FLAG=""
@@ -805,10 +832,23 @@ done
 # 3. Dateien von GitHub holen
 # ============================================================
 info "[3/6] Lade Dateien von GitHub..."
-for f in config.txt touch_driver.py touch.service desktop_wake.py rotate_screen.sh; do
+for f in config.txt touch_driver.py touch.service desktop_wake.py rotate_screen.sh \
+         display_settings.py display_konfigurieren.sh; do
     curl -fsSL "${RAW}/${f}?nocache=$(date +%s%N)" -o "${TMP_DIR}/${f}"
     sed -i 's/\r$//' "${TMP_DIR}/${f}"
 done
+curl -fsSL "${RAW}/display_konfigurieren.png?nocache=$(date +%s%N)" -o "${TMP_DIR}/display_konfigurieren.png" \
+    || warn "Symbol für die Verknüpfung nicht geladen."
+
+
+# Kopie für das Übernehmen ohne Internet (Verknüpfung "Display Konfigurieren")
+mkdir -p "$FILES_DIR"
+for f in config.txt touch_driver.py touch.service desktop_wake.py rotate_screen.sh \
+         display_settings.py display_konfigurieren.sh display_konfigurieren.png; do
+    if [ -f "${TMP_DIR}/${f}" ]; then cp "${TMP_DIR}/${f}" "${FILES_DIR}/${f}"; fi
+done
+chmod -R a+rX "$FILES_DIR"
+fi
 
 # ============================================================
 # 4. config.txt zusammenführen
@@ -1064,6 +1104,61 @@ if [ "$NEW_BOOT" -eq 1 ]; then
     fi
 fi
 
+# Einstellungsfenster und Desktop-Verknüpfung "Display Konfigurieren"
+# (install.sh selbst wird mit abgelegt: die Verknüpfung startet "install.sh --gui")
+put_file() {   # put_file QUELLE ZIEL MODUS  (neue Datei + mv, falls das Ziel gerade läuft)
+    cp "$1" "${2}.new" && chmod "$3" "${2}.new" && mv -f "${2}.new" "$2"
+}
+[ "$APPLY_ONLY" -eq 1 ] || put_file "$0" "${INSTALL_DIR}/install.sh" 755
+put_file "${TMP_DIR}/display_settings.py" "${INSTALL_DIR}/display_settings.py" 755
+put_file "${TMP_DIR}/display_konfigurieren.sh" "${INSTALL_DIR}/display_konfigurieren.sh" 755
+[ -s "${TMP_DIR}/display_konfigurieren.png" ] && \
+    put_file "${TMP_DIR}/display_konfigurieren.png" "${INSTALL_DIR}/display_konfigurieren.png" 644
+
+DESK_USER="${SUDO_USER:-}"
+if [ -z "$DESK_USER" ] || [ "$DESK_USER" = "root" ]; then
+    DESK_USER="$(getent passwd 1000 | cut -d: -f1)"
+fi
+DESK_HOME="$(getent passwd "$DESK_USER" | cut -d: -f6 || true)"
+DESK_DIR=""
+if [ -n "$DESK_USER" ] && [ -d "$DESK_HOME" ]; then
+    DESK_DIR="$(runuser -u "$DESK_USER" -- xdg-user-dir DESKTOP 2>/dev/null || true)"
+    if [ -z "$DESK_DIR" ] || [ "$DESK_DIR" = "$DESK_HOME" ]; then
+        DESK_DIR="${DESK_HOME}/Desktop"
+    fi
+fi
+if [ -n "$DESK_DIR" ] && [ -d "$DESK_DIR" ]; then
+    LAUNCHER="${DESK_DIR}/display-konfigurieren.desktop"
+    {
+        echo "[Desktop Entry]"
+        echo "Type=Application"
+        echo "Name=Display Konfigurieren"
+        echo "Comment=Bildrand, Dimmen und Ausrichtung des Displays einstellen"
+        echo "Exec=${INSTALL_DIR}/display_konfigurieren.sh"
+        echo "Icon=${INSTALL_DIR}/display_konfigurieren.png"
+        echo "Terminal=false"
+        echo "Categories=Settings;"
+    } > "$LAUNCHER"
+    chmod 755 "$LAUNCHER"
+    chown "${DESK_USER}:" "$LAUNCHER"
+    # Doppelklick ohne Rückfrage "Ausführen?" (Dateimanager des Desktops)
+    LIBFM_CONF="${DESK_HOME}/.config/libfm/libfm.conf"
+    if [ ! -f "$LIBFM_CONF" ]; then
+        runuser -u "$DESK_USER" -- mkdir -p "$(dirname "$LIBFM_CONF")"
+        printf '[config]\nquick_exec=1\n' > "$LIBFM_CONF"
+        chown "${DESK_USER}:" "$LIBFM_CONF"
+    elif grep -q "^quick_exec=" "$LIBFM_CONF"; then
+        sed -i 's/^quick_exec=.*/quick_exec=1/' "$LIBFM_CONF"
+    elif grep -q "^\[config\]" "$LIBFM_CONF"; then
+        sed -i '/^\[config\]/a quick_exec=1' "$LIBFM_CONF"
+    else
+        printf '\n[config]\nquick_exec=1\n' >> "$LIBFM_CONF"
+    fi
+    echo "    Verknüpfung \"Display Konfigurieren\" auf dem Desktop: ${LAUNCHER}"
+else
+    echo "    Kein Desktop-Ordner gefunden - keine Verknüpfung angelegt."
+fi
+
 # ============================================================
 # 6. Autostart-Service einrichten
 # ============================================================
@@ -1085,7 +1180,8 @@ write_version_marker() {
     echo "$1" > "${d}/${GITHUB_USER}_${REPO}" 2>/dev/null && chmod 644 "${d}/${GITHUB_USER}_${REPO}"
     return 0
 }
-write_version_marker "$INSTALLER_VERSION"
+# (nur bei einer echten Installation - das Übernehmen ändert die Version nicht)
+[ "$APPLY_ONLY" -eq 1 ] || write_version_marker "$INSTALLER_VERSION"
 
 echo "=== Fertig! ==="
 
