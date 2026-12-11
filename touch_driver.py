@@ -1,4 +1,5 @@
 import os
+import stat
 import sys
 import time
 import select
@@ -18,7 +19,7 @@ except IOError:
     print("FEHLER: touch_driver.py läuft bereits in einer anderen Instanz! Beende dieses Skript.")
     sys.exit(0)
 
-DRIVER_VERSION = "1.5.0"
+DRIVER_VERSION = "1.6.0"
 
 # --- KONFIGURATION ---
 BASE_WIDTH, BASE_HEIGHT = 800, 480 
@@ -53,10 +54,16 @@ SETTINGS_FILE = "/etc/touch-driver.conf"
 # Das Desktop-Hilfsprogramm (desktop_wake.py) aktualisiert diese Datei bei Aktivität
 ACTIVITY_DIR = "/run/touch-driver"
 ACTIVITY_FILE = ACTIVITY_DIR + "/desktop-activity"
+# Live-Vorschau der Helligkeit (display_settings.py aus dem Installer schreibt den Wert in Prozent;
+# gilt nur, solange die Datei höchstens PREVIEW_MAX_AGE Sekunden alt ist)
+PREVIEW_FILE = ACTIVITY_DIR + "/brightness-preview"
+PREVIEW_READY_FILE = ACTIVITY_DIR + "/preview-ready"
+PREVIEW_MAX_AGE = 3.0
 
 system_state = {
     "last_activity": time.time(),
-    "target_brightness": MAX_BRIGHTNESS
+    "target_brightness": MAX_BRIGHTNESS,
+    "preview": None
 }
 
 def log(msg):
@@ -104,6 +111,40 @@ def prepare_activity_file():
         os.chmod(ACTIVITY_FILE, 0o666)
     except OSError as err:
         log(f"Aktivitätsdatei konnte nicht angelegt werden: {err}")
+
+def read_brightness_preview():
+    """Helligkeit aus der Vorschau-Datei (0.0-1.0) oder None, wenn keine aktuelle Vorschau da ist."""
+    try:
+        st = os.lstat(PREVIEW_FILE)
+        if not stat.S_ISREG(st.st_mode) or time.time() - st.st_mtime > PREVIEW_MAX_AGE:
+            return None
+        fd = os.open(PREVIEW_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd) as f:
+            value = float(f.read(16).strip())
+    except (OSError, ValueError):
+        return None
+    if not 0.0 <= value <= 100.0:
+        return None
+    return value / 100.0
+
+def brightness_preview_monitor():
+    """Übernimmt die Live-Vorschau des Installers; danach wieder normale Helligkeit."""
+    try:
+        with open(PREVIEW_READY_FILE, "w") as f:
+            f.write(str(os.getpid()))
+        os.chmod(PREVIEW_READY_FILE, 0o644)
+    except OSError as err:
+        log(f"Vorschau nicht möglich: {err}")
+        return
+    while True:
+        value = read_brightness_preview()
+        if value is not None and system_state["preview"] is None:
+            log("Helligkeits-Vorschau aktiv.")
+        elif value is None and system_state["preview"] is not None:
+            log("Helligkeits-Vorschau beendet.")
+            wake()
+        system_state["preview"] = value
+        time.sleep(0.1)
 
 def desktop_activity_monitor():
     """Prüft, ob das Desktop-Hilfsprogramm Aktivität gemeldet hat (Maus/Tastatur im Desktop, VNC)."""
@@ -333,6 +374,7 @@ def main():
     threading.Thread(target=usb_input_monitor, daemon=True).start()
     prepare_activity_file()
     threading.Thread(target=desktop_activity_monitor, daemon=True).start()
+    threading.Thread(target=brightness_preview_monitor, daemon=True).start()
 
     current_brightness = MAX_BRIGHTNESS
 
@@ -414,8 +456,16 @@ def main():
             except Exception as err:
                 log(f"Loop Exception: {err}")
 
-            target = system_state["target_brightness"]
-            diff = target - current_brightness
+            preview = system_state["preview"]
+            if preview is not None:
+                # Live-Vorschau: sofort genau diese Helligkeit, nicht dimmen
+                system_state["last_activity"] = time.time()
+                if abs(preview - current_brightness) > 0.001:
+                    current_brightness = preview
+                    set_backlight_brightness(current_brightness)
+                diff = 0.0
+            else:
+                diff = system_state["target_brightness"] - current_brightness
             if abs(diff) > 0.001:
                 # schnell aufhellen, langsam abdunkeln - und genau am Ziel anhalten
                 step = 0.02 if diff > 0 else -0.005

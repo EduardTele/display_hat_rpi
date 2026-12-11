@@ -7,7 +7,7 @@
 #  Unterstützt: Buster, Bullseye, Bookworm, Trixie (32 und 64 Bit)
 # ============================================================
 
-INSTALLER_VERSION="3.3.2"   # Ersatzwert - maßgeblich ist version.xml
+INSTALLER_VERSION="3.4.0"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="display_hat_rpi"
@@ -331,6 +331,102 @@ custom_menu() {
     done
 }
 
+# ---------- Benutzerdefiniert grafisch (wenn ein Desktop da ist) ----------
+# display_settings.py: Bildrand mit Rahmen und +/-, Helligkeit mit Live-Vorschau,
+# Dimmen und Ausrichtung. Ohne Desktop (z. B. SSH) bleibt das Textmenü.
+GUI_FILE=""
+gui_prepare() {
+    [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 1
+    if ! python3 -c "import tkinter" 2>/dev/null; then
+        echo "Grafische Einstellungen werden vorbereitet (python3-tk) ..."
+        "${AS_ROOT[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-tk < /dev/null > /dev/null 2>&1
+        python3 -c "import tkinter" 2>/dev/null || return 1
+    fi
+    if [ -z "$GUI_FILE" ]; then
+        if [ -f "$(dirname "$SELF_FILE")/display_settings.py" ] && [ "$SELF_FILE" != "${WORK}/install.sh" ]; then
+            GUI_FILE="$(dirname "$SELF_FILE")/display_settings.py"
+        else
+            GUI_FILE="${WORK}/display_settings.py"
+            curl -fsSL "${RAW}/display_settings.py?nocache=$(date +%s%N)" -o "$GUI_FILE" || { GUI_FILE=""; return 1; }
+            sed -i 's/\r$//' "$GUI_FILE"
+        fi
+    fi
+    # Live-Vorschau der Helligkeit braucht den neuen Treiber: läuft noch ein alter, nur ihn erneuern
+    if systemctl is-active --quiet touch.service 2>/dev/null && [ -f "${INSTALL_DIR}/touch_driver.py" ] \
+        && ! grep -q "PREVIEW_FILE" "${INSTALL_DIR}/touch_driver.py"; then
+        echo "Touch-Treiber wird für die Live-Vorschau der Helligkeit aktualisiert ..."
+        if curl -fsSL "${RAW}/touch_driver.py?nocache=$(date +%s%N)" -o "${WORK}/touch_driver.py" \
+            && grep -q "PREVIEW_FILE" "${WORK}/touch_driver.py"; then
+            sed -i 's/\r$//' "${WORK}/touch_driver.py"
+            "${AS_ROOT[@]}" install -m 755 "${WORK}/touch_driver.py" "${INSTALL_DIR}/touch_driver.py" \
+                && "${AS_ROOT[@]}" systemctl restart touch.service && sleep 2
+        fi
+    fi
+    return 0
+}
+
+panel_size() {   # Breite und Höhe des Panels aus hdmi_timings der config.txt
+    local cfg=/boot/config.txt t
+    [ -f /boot/firmware/config.txt ] && cfg=/boot/firmware/config.txt
+    t="$(sed -n 's/^[[:space:]]*hdmi_timings[[:space:]]*=[[:space:]]*//p' "$cfg" 2>/dev/null | tail -n 1)"
+    set -- $t
+    PANEL_W="${1:-800}"; PANEL_H="${6:-480}"
+}
+
+custom_gui() {   # 0 = übernehmen, 1 = abgebrochen, 2 = grafisch nicht möglich
+    local in="${WORK}/gui_in.conf" out="${WORK}/gui_out.conf" rc installed=0
+    gui_prepare || return 2
+    panel_size
+    [ "$HAS_SAVED" -eq 1 ] && [ -f "${INSTALL_DIR}/touch_driver.py" ] && installed=1
+    {
+        echo "DIM_ENABLED=${S_DIM}"
+        echo "DIM_TIMEOUT=${S_TIMEOUT}"
+        echo "MAX_BRIGHTNESS=${S_MAX}"
+        echo "DIM_BRIGHTNESS=${S_DIMB}"
+        echo "DESKTOP_WAKE=${S_DESKTOP}"
+        echo "ROTATION=${S_ROT}"
+        echo "CURRENT_ROTATION=$(read_setting "$SETTINGS_FILE" ROTATION 0)"
+        echo "OVERSCAN=$(read_setting "$SETTINGS_FILE" OVERSCAN 0)"
+        echo "OVERSCAN_LEFT=$(read_setting "$SETTINGS_FILE" OVERSCAN_LEFT 0)"
+        echo "OVERSCAN_RIGHT=$(read_setting "$SETTINGS_FILE" OVERSCAN_RIGHT 0)"
+        echo "OVERSCAN_TOP=$(read_setting "$SETTINGS_FILE" OVERSCAN_TOP 0)"
+        echo "OVERSCAN_BOTTOM=$(read_setting "$SETTINGS_FILE" OVERSCAN_BOTTOM 0)"
+        echo "PANEL_W=${PANEL_W}"
+        echo "PANEL_H=${PANEL_H}"
+        echo "INSTALLED=${installed}"
+    } > "$in"
+    rm -f "$out"
+    [ "$UI" = "dialog" ] && clear
+    echo "Die Einstellungen sind im Fenster auf dem Bildschirm geöffnet ..."
+    python3 "$GUI_FILE" "$in" "$out" < /dev/null
+    rc=$?
+    if [ "$rc" -eq 0 ] && [ -s "$out" ]; then
+        S_DIM="$(read_setting "$out" DIM_ENABLED "$S_DIM")"
+        S_TIMEOUT="$(read_setting "$out" DIM_TIMEOUT "$S_TIMEOUT")"
+        S_MAX="$(read_setting "$out" MAX_BRIGHTNESS "$S_MAX")"
+        S_DIMB="$(read_setting "$out" DIM_BRIGHTNESS "$S_DIMB")"
+        S_DESKTOP="$(read_setting "$out" DESKTOP_WAKE "$S_DESKTOP")"
+        S_ROT="$(read_setting "$out" ROTATION "$S_ROT")"
+        S_OS="$(read_setting "$out" OVERSCAN "$S_OS")"
+        S_OS_L="$(read_setting "$out" OVERSCAN_LEFT "$S_OS_L")"
+        S_OS_R="$(read_setting "$out" OVERSCAN_RIGHT "$S_OS_R")"
+        S_OS_T="$(read_setting "$out" OVERSCAN_TOP "$S_OS_T")"
+        S_OS_B="$(read_setting "$out" OVERSCAN_BOTTOM "$S_OS_B")"
+        return 0
+    fi
+    [ "$rc" -eq 1 ] && return 1
+    echo "Grafische Einstellungen nicht möglich - weiter im Textmenü."
+    return 2
+}
+
+custom_settings() {
+    local rc
+    custom_gui
+    rc=$?
+    [ "$rc" -eq 2 ] && { custom_menu; return $?; }
+    return "$rc"
+}
+
 term_size() {
     local sz
     sz="$(stty size < /dev/tty 2>/dev/null)"
@@ -409,7 +505,7 @@ while true; do
         case "$CHOICE" in
             1) run_install; exit $? ;;
             2) load_defaults; run_install; exit $? ;;
-            3) custom_menu && { run_install; exit $?; } ;;
+            3) custom_settings && { run_install; exit $?; } ;;
             *) clear; echo "Beendet, nichts geändert."; exit 0 ;;
         esac
     else
@@ -420,7 +516,7 @@ while true; do
             "0" "Beenden")"
         case "$CHOICE" in
             1) run_install; exit $? ;;
-            2) custom_menu && { run_install; exit $?; } ;;
+            2) custom_settings && { run_install; exit $?; } ;;
             *) clear; echo "Beendet, nichts geändert."; exit 0 ;;
         esac
     fi
