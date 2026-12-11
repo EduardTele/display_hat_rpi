@@ -6,12 +6,14 @@ Grafische Einstellungen für den DPI-Touchscreen (wird von install.sh bei
 
   - Bildrand (Overscan): roter Rahmen mit + / - je Seite, wirksam nach dem Neustart
   - Helligkeit voll / gedimmt mit Live-Vorschau (nur wenn der Touch-Treiber läuft)
-  - Dimmen an/aus, Zeit bis zum Dimmen, Bildschirm-Ausrichtung
+  - Dimmen an/aus, Zeit bis zum Dimmen, gedimmte Helligkeit, Standardwerte
+  - Bildschirm-Ausrichtung
 
 Aufruf: display_settings.py EINGABE AUSGABE
-  EINGABE: KEY=WERT (aktuelle Einstellungen, PANEL_W/PANEL_H, INSTALLED)
-  AUSGABE: KEY=WERT (neue Einstellungen) - wird nur bei "Übernehmen" geschrieben
-Rückgabe: 0 = übernehmen, 1 = abgebrochen
+  EINGABE: KEY=WERT (aktuelle Einstellungen, PANEL_W/PANEL_H, INSTALLED, DEF_*)
+  AUSGABE: KEY=WERT (neue Einstellungen) - wird nur bei "Übernehmen" / "Auf 0 setzen" geschrieben
+Rückgabe: 0 = übernehmen, 1 = abgebrochen,
+          4 = Bildrand auf 0, neu starten (ZERO_REBOOT=now/later), danach Einstellung einmalig öffnen
 
 Läuft als normaler Benutzer, muss mit Python 3.7 (Buster) laufen.
 """
@@ -85,6 +87,11 @@ class Settings(object):
         self.dim_b = to_int(conf.get("DIM_BRIGHTNESS"), 32, 0, 100)
         self.dim_b = min(self.dim_b, self.max_b)
         self.desktop = conf.get("DESKTOP_WAKE", "1")
+        self.defaults = {"dim": conf.get("DEF_DIM", "1") != "0",
+                         "timeout": to_int(conf.get("DEF_TIMEOUT"), 60, 5, 86400),
+                         "dim_b": to_int(conf.get("DEF_DIMB"), 32, 0, 100)}
+        self.zero_reboot = None
+        self.modal = None
         self.rot = to_int(conf.get("ROTATION"), 0, 0, 3)
         self.cur_rot = to_int(conf.get("CURRENT_ROTATION", conf.get("ROTATION")), 0, 0, 3)
         self.installed = conf.get("INSTALLED", "0") == "1"
@@ -162,10 +169,10 @@ class Settings(object):
         tabs.pack(side="top", fill="x", padx=6, pady=(6, 2))
         self.tab_btn = {}
         narrow = w < 420     # Hochformat (90°/270°)
-        tab_text = (("rand", "Rand"), ("hell", "Helligkeit"), ("dimm", "Dimmen")) if narrow else \
-            (("rand", "Bildrand"), ("hell", "Helligkeit"), ("dimm", "Dimmen / Drehen"))
+        tab_text = (("rand", "Rand"), ("hell", "Hell"), ("dimm", "Dimmen"), ("dreh", "Drehen")) if narrow else \
+            (("rand", "Bildrand"), ("hell", "Helligkeit"), ("dimm", "Dimmen"), ("dreh", "Drehen"))
         for key, text in tab_text:
-            b = self.button(tabs, text, lambda k=key: self.show_page(k), size=12)
+            b = self.button(tabs, text, lambda k=key: self.show_page(k), size=11 if narrow else 12)
             b.pack(side="left", expand=True, fill="x", padx=2)
             self.tab_btn[key] = b
 
@@ -177,7 +184,12 @@ class Settings(object):
 
         self.body = tk.Frame(self.card, bg=COL["card"])
         self.body.pack(side="top", fill="both", expand=True, padx=10, pady=2)
-        self.pages = {"rand": self.page_rand(), "hell": self.page_hell(), "dimm": self.page_dimm()}
+        self.scales = {}
+        self.pages = {"rand": self.page_rand(), "hell": self.page_hell(), "dimm": self.page_dimm(),
+                      "dreh": self.page_dreh()}
+        self.scales["max"][0].set(self.max_b)
+        self.scales["dim"][0].set(self.dim_b)
+        self.update_bright_labels()
 
     def show_page(self, key):
         self.page = key
@@ -190,7 +202,7 @@ class Settings(object):
                 g["frame"].place(**g["pos"])
             else:
                 g["frame"].place_forget()
-        if key == "hell":
+        if key in ("hell", "dimm"):
             self.set_preview(self.max_b)
         else:
             self.stop_preview()
@@ -223,7 +235,7 @@ class Settings(object):
         row = tk.Frame(p, bg=COL["card"])
         row.pack(anchor="w", pady=4)
         self.button(row, "Zurücksetzen", self.reset_os, size=11).pack(side="left", padx=(0, 6))
-        self.button(row, "Alle 0", self.zero_os, size=11).pack(side="left")
+        self.button(row, "Auf 0 setzen", self.zero_os, size=11).pack(side="left")
         return p
 
     def build_side_controls(self):
@@ -266,8 +278,43 @@ class Settings(object):
         self.draw_frame()
 
     def zero_os(self):
+        """Alle Ränder auf 0. Ist jetzt ein Rand aktiv, muss der Pi dafür neu starten: nachfragen."""
         self.new = dict((s, 0) for s in SIDES)
         self.draw_frame()
+        if any(self.cur[s] for s in SIDES):
+            self.show_zero_dialog()
+
+    def show_zero_dialog(self):
+        if self.modal is not None:
+            return
+        w = min(self.W - 40, 540)
+        m = tk.Frame(self.root, bg=COL["card"], highlightthickness=3, highlightbackground=COL["hint"])
+        m.place(x=self.W // 2, y=self.H // 2, width=w, anchor="center")
+        self.modal = m
+        self.label(m, "Bildrand auf 0 setzen", 14, bold=True).pack(anchor="w", padx=14, pady=(12, 4))
+        self.label(m, "Alle Ränder werden auf 0 gestellt und installiert. Damit das wirkt, muss der Pi "
+                      "neu gestartet werden.\nNach dem Neustart öffnet sich diese Einstellung einmalig "
+                      "automatisch, dann den Rahmen an den Bildschirm anpassen.",
+                   11, fg=COL["text"], justify="left", wraplength=w - 30).pack(anchor="w", padx=14)
+        row = tk.Frame(m, bg=COL["card"])
+        row.pack(fill="x", padx=10, pady=12)
+        self.button(row, "Abbrechen", self.close_zero_dialog, size=11).pack(side="left", expand=True, fill="x", padx=3)
+        self.button(row, "Später neu starten", lambda: self.zero_done("later"), size=11).pack(
+            side="left", expand=True, fill="x", padx=3)
+        self.button(row, "Jetzt neu starten", lambda: self.zero_done("now"), size=11, bg=COL["ok"],
+                    bold=True).pack(side="left", expand=True, fill="x", padx=3)
+        m.lift()
+
+    def close_zero_dialog(self):
+        if self.modal is not None:
+            self.modal.destroy()
+            self.modal = None
+        self.reset_os()
+
+    def zero_done(self, when):
+        self.zero_reboot = when
+        self.result = 4
+        self.close()
 
     def draw_frame(self):
         c = self.canvas
@@ -321,37 +368,38 @@ class Settings(object):
                                % tuple([self.new[s] for s in SIDES] + [self.cur[s] for s in SIDES]))
 
     # ---------- Seite Helligkeit ----------
+    def slider(self, parent, key, text, lo):
+        """Überschrift mit Wert, darunter  −  [Regler]  +"""
+        length = self.card_box()[2] - 140
+        head = tk.Frame(parent, bg=COL["card"])
+        head.pack(fill="x", pady=(6, 0))
+        self.label(head, text, 12, bold=True, anchor="w").pack(side="left")
+        val = self.label(head, "", 12, bold=True)
+        val.pack(side="left", padx=8)
+        row = tk.Frame(parent, bg=COL["card"])
+        row.pack(fill="x", pady=(0, 2))
+        self.button(row, "−", lambda: self.step_bright(key, -1), w=2, size=14, repeat=True).pack(side="left")
+        sc = tk.Scale(row, from_=lo, to=100, orient="horizontal", resolution=1, showvalue=0,
+                      length=max(120, length), width=34, sliderlength=44, bd=0, highlightthickness=0,
+                      bg=COL["btn_act"], troughcolor=COL["bg"], activebackground=COL["accent"],
+                      command=lambda v: self.on_scale(key, v))
+        sc.pack(side="left", padx=6)
+        self.button(row, "+", lambda: self.step_bright(key, 1), w=2, size=14, repeat=True).pack(side="left")
+        self.scales[key] = (sc, val)
+
+    def preview_hint(self, parent, text):
+        if self.preview_ok:
+            t, fg = text, COL["muted"]
+        else:
+            t, fg = ("Keine Live-Vorschau: der Touch-Treiber läuft noch nicht (z. B. Erstinstallation). "
+                     "Die Werte werden trotzdem übernommen."), COL["hint"]
+        self.label(parent, t, 10, fg=fg, justify="left",
+                   wraplength=self.card_box()[2] - 30).pack(anchor="w", pady=(6, 0))
+
     def page_hell(self):
         p = tk.Frame(self.body, bg=COL["card"])
-        length = self.card_box()[2] - 140
-        self.scales = {}
-        for key, text, lo in (("max", "Volle Helligkeit", 5), ("dim", "Gedimmt", 0)):
-            head = tk.Frame(p, bg=COL["card"])
-            head.pack(fill="x", pady=(6, 0))
-            self.label(head, text, 12, bold=True, anchor="w").pack(side="left")
-            val = self.label(head, "", 12, bold=True)
-            val.pack(side="left", padx=8)
-            row = tk.Frame(p, bg=COL["card"])
-            row.pack(fill="x", pady=(0, 2))
-            self.button(row, "−", lambda k=key: self.step_bright(k, -1), w=2, size=14, repeat=True).pack(side="left")
-            sc = tk.Scale(row, from_=lo, to=100, orient="horizontal", resolution=1, showvalue=0,
-                          length=max(120, length), width=34, sliderlength=44, bd=0, highlightthickness=0,
-                          bg=COL["btn_act"], troughcolor=COL["bg"], activebackground=COL["accent"],
-                          command=lambda v, k=key: self.on_scale(k, v))
-            sc.pack(side="left", padx=6)
-            self.button(row, "+", lambda k=key: self.step_bright(k, 1), w=2, size=14, repeat=True).pack(side="left")
-            self.scales[key] = (sc, val)
-        self.scales["max"][0].set(self.max_b)
-        self.scales["dim"][0].set(self.dim_b)
-        self.update_bright_labels()
-        if self.preview_ok:
-            t = ("Live-Vorschau: der Bildschirm zeigt die eingestellte Helligkeit sofort. Beim Einstellen "
-                 "von „Gedimmt“ geht er nach 3 s wieder auf volle Helligkeit.")
-        else:
-            t = ("Keine Live-Vorschau: der Touch-Treiber läuft noch nicht (z. B. Erstinstallation). "
-                 "Die Werte werden trotzdem übernommen.")
-        self.label(p, t, 10, fg=COL["muted"] if self.preview_ok else COL["hint"], justify="left",
-                   wraplength=self.card_box()[2] - 30).pack(anchor="w", pady=(8, 0))
+        self.slider(p, "max", "Volle Helligkeit", 5)
+        self.preview_hint(p, "Live-Vorschau: der Bildschirm zeigt die eingestellte Helligkeit sofort.")
         return p
 
     def update_bright_labels(self):
@@ -383,11 +431,11 @@ class Settings(object):
 
     def preview_full(self):
         self.preview_back = None
-        if self.page == "hell":
+        if self.page in ("hell", "dimm"):
             self.set_preview(self.max_b)
 
     def set_preview(self, percent):
-        if not self.preview_ok or getattr(self, "page", "") != "hell":
+        if not self.preview_ok or getattr(self, "page", "") not in ("hell", "dimm"):
             return
         self.preview_val = percent
         self.write_preview()
@@ -423,18 +471,23 @@ class Settings(object):
             self.write_preview()
         self.root.after(1000, self.heartbeat)
 
-    # ---------- Seite Dimmen / Drehen ----------
+    # ---------- Seite Dimmen ----------
     def page_dimm(self):
         p = tk.Frame(self.body, bg=COL["card"])
+        narrow = self.card_box()[2] < 420
+        lw = 12 if narrow else 20
         row = tk.Frame(p, bg=COL["card"])
-        row.pack(fill="x", pady=(8, 4))
-        self.label(row, "Automatisch dimmen", 12, bold=True, width=20, anchor="w").pack(side="left")
-        self.dim_btn = self.button(row, "", self.toggle_dim, w=6, size=12, bold=True)
+        row.pack(fill="x", pady=(6, 2))
+        self.label(row, "Auto-Dimmen" if narrow else "Automatisch dimmen", 12, bold=True, width=lw,
+                   anchor="w").pack(side="left")
+        self.dim_btn = self.button(row, "", self.toggle_dim, w=5, size=12, bold=True)
         self.dim_btn.pack(side="left")
+        if not narrow:
+            self.button(row, "Standard", self.reset_dimm, size=11).pack(side="right")
 
         row = tk.Frame(p, bg=COL["card"])
-        row.pack(fill="x", pady=4)
-        self.label(row, "Dimmen nach", 12, bold=True, width=20, anchor="w").pack(side="left")
+        row.pack(fill="x", pady=2)
+        self.label(row, "Dimmen nach", 12, bold=True, width=lw, anchor="w").pack(side="left")
         self.to_minus = self.button(row, "−", lambda: self.step_timeout(-1), w=2, size=14, repeat=True)
         self.to_minus.pack(side="left")
         self.to_val = self.label(row, "", 12, bold=True, width=10)
@@ -442,6 +495,23 @@ class Settings(object):
         self.to_plus = self.button(row, "+", lambda: self.step_timeout(1), w=2, size=14, repeat=True)
         self.to_plus.pack(side="left")
 
+        self.slider(p, "dim", "Gedimmte Helligkeit", 0)
+        self.preview_hint(p, "Live-Vorschau; nach 3 s geht der Bildschirm wieder auf volle Helligkeit.")
+        if narrow:
+            self.button(p, "Standardwerte", self.reset_dimm, size=11).pack(anchor="w", pady=(8, 0))
+        self.update_dimm()
+        return p
+
+    def reset_dimm(self):
+        """Dimmen auf Standardwerte (wie Schnellinstallation)."""
+        self.dim = self.defaults["dim"]
+        self.timeout = self.defaults["timeout"]
+        self.update_dimm()
+        self.scales["dim"][0].set(min(self.defaults["dim_b"], self.max_b))
+
+    # ---------- Seite Drehen ----------
+    def page_dreh(self):
+        p = tk.Frame(self.body, bg=COL["card"])
         row = tk.Frame(p, bg=COL["card"])
         row.pack(fill="x", pady=(12, 2))
         self.label(row, "Bildschirm-Ausrichtung", 12, bold=True, anchor="w").pack(side="left")
@@ -454,7 +524,7 @@ class Settings(object):
             self.rot_btn.append(b)
         self.label(p, "Drehung im Uhrzeigersinn, wirksam nach dem Neustart. Der Touch dreht mit.", 10,
                    fg=COL["muted"], anchor="w", justify="left", wraplength=self.card_box()[2] - 30).pack(anchor="w", pady=(4, 0))
-        self.update_dimm()
+        self.update_rot()
         return p
 
     def toggle_dim(self):
@@ -472,7 +542,11 @@ class Settings(object):
 
     def set_rot(self, r):
         self.rot = r
-        self.update_dimm()
+        self.update_rot()
+
+    def update_rot(self):
+        for r, b in enumerate(self.rot_btn):
+            b.configure(bg=COL["accent"] if r == self.rot else COL["btn"])
 
     def update_dimm(self):
         self.dim_btn.configure(text="AN" if self.dim else "AUS", bg=COL["ok"] if self.dim else COL["btn"])
@@ -489,8 +563,6 @@ class Settings(object):
         state = "normal" if self.dim else "disabled"
         self.to_minus.configure(state=state)
         self.to_plus.configure(state=state)
-        for r, b in enumerate(self.rot_btn):
-            b.configure(bg=COL["accent"] if r == self.rot else COL["btn"])
 
     # ---------- Ende ----------
     def values(self):
@@ -537,10 +609,12 @@ def main():
         root.mainloop()
     finally:
         app.stop_preview()
-    if app.result == 0:
+    if app.result in (0, 4):
         with open(sys.argv[2], "w") as f:
             for k, v in app.values():
                 f.write("%s=%s\n" % (k, v))
+            if app.result == 4:
+                f.write("ZERO_REBOOT=%s\n" % app.zero_reboot)
     return app.result
 
 

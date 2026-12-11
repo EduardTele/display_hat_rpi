@@ -19,10 +19,13 @@ Im Menü gibt es:
       Bildschirmrand (gelb gestrichelt, „nach Neustart sichtbar“). Wirksam nach dem nächsten Neustart.
       Buster/Bullseye: `overscan_*` in der config.txt. Bookworm/Trixie: `video=…,margin_…` in der
       `cmdline.txt` (dort wirkt `overscan_*` nicht auf den Desktop).
-    - **Helligkeit:** Schieberegler für volle und gedimmte Helligkeit mit **Live-Vorschau** (nur wenn
+    - **Auf 0 setzen:** alle Ränder 0 und Neustart (jetzt oder später). Nach dem Neustart öffnet sich
+      die Bildrand-Einstellung einmalig automatisch zum Einstellen.
+    - **Helligkeit:** Schieberegler für die volle Helligkeit mit **Live-Vorschau** (nur wenn
       der Touch-Treiber schon läuft, also beim Update; beim Einstellen von „Gedimmt“ geht die Anzeige
       nach 3 s wieder auf volle Helligkeit).
-    - **Dimmen / Drehen:** Dimmen an/aus, Zeit bis zum Dimmen, Ausrichtung 0/90/180/270°.
+    - **Dimmen:** Dimmen an/aus, Zeit bis zum Dimmen, gedimmte Helligkeit, Button „Standard“.
+    - **Drehen:** Ausrichtung 0/90/180/270°.
   - Ohne Desktop (z. B. über SSH) gibt es wie bisher das Textmenü.
 - **Update** (wenn schon installiert) – gespeicherte Einstellungen behalten
 
